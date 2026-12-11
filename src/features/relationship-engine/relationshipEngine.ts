@@ -39,10 +39,18 @@ function scoreClient(c: RealClient, config: RelationshipEngineConfig) {
     }
   }
 
-  range('protocolCount', bucketByMax(c.relProtocolCount, PROTOCOL_RANGES).key, 'Protocolos')
-  range('recurrence', bucketByMax(c.relRecurrenceDays, RECURRENCE_RANGES).key, 'Recorrência')
-  range('cancelThreats', bucketByMax(c.relCancelThreats, CANCEL_RANGES).key, 'Ameaças')
-  range('slaSatisfaction', bucketByMax(c.relAvgOverageHours, SLA_SATISFACTION_RANGES).key, 'SLA')
+  // Sem protocolo de relacionamento no período não há leitura: contagem,
+  // recorrência e SLA não pontuam (princípio "sem leitura não pontua"). Antes,
+  // os zeros do ETL caíam em "1 a 5 protocolos" (−10), recorrência "≤ 1 mês"
+  // (−50) e "no prazo" (+5): todo contrato sem protocolo fechava em 45, Crítico
+  // (carga de 01/12/2026). Quem tem protocolo não muda.
+  // A coorte de cancelados (Pontuação Sugerida) já usava o mesmo corte.
+  if (c.relProtocolCount > 0) {
+    range('protocolCount', bucketByMax(c.relProtocolCount, PROTOCOL_RANGES).key, 'Protocolos')
+    range('recurrence', bucketByMax(c.relRecurrenceDays, RECURRENCE_RANGES).key, 'Recorrência')
+    range('cancelThreats', bucketByMax(c.relCancelThreats, CANCEL_RANGES).key, 'Ameaças')
+    range('slaSatisfaction', bucketByMax(c.relAvgOverageHours, SLA_SATISFACTION_RANGES).key, 'SLA')
+  }
   multi('protocolType', c.relTypes, 'Tipo')
   multi('attendant', c.relAttendants, 'Atendente')
 
@@ -66,11 +74,11 @@ export function buildEngineScores(clients: RealClient[], config: RelationshipEng
     const recMonths = (c.relRecurrenceDays / 30).toFixed(1)
     const realValue: Record<RelationshipIndicatorKey, string> = {
       protocolCount: `${c.relProtocolCount}`,
-      recurrence: `${recMonths} meses (${c.relRecurrenceDays.toFixed(0)}d)`,
+      recurrence: c.relProtocolCount > 0 ? `${recMonths} meses (${c.relRecurrenceDays.toFixed(0)}d)` : '— (sem protocolo)',
       protocolType: c.relTypes.length ? c.relTypes.join(', ') : '—',
       cancelThreats: `${c.relCancelThreats}`,
       attendant: c.relAttendants.length ? c.relAttendants.join(', ') : '—',
-      slaSatisfaction: `${c.relAvgOverageHours.toFixed(1)} h atraso`,
+      slaSatisfaction: c.relProtocolCount > 0 ? `${c.relAvgOverageHours.toFixed(1)} h atraso` : '— (sem protocolo)',
     }
     const indicators = REL_INDICATOR_ORDER.filter((k) => config.indicators[k]).map((key) => ({
       key, label: labelOf(key), value: realValue[key], points: s.byKey[key] ?? 0,

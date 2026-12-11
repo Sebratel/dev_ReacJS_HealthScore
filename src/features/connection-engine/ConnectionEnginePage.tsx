@@ -23,6 +23,7 @@ const DATA_COLUMNS: DataColumn[] = [
   { key: 'plan', label: 'Plano', value: (c) => c.plan },
   { key: 'mrr', label: 'MRR', align: 'right', value: (c) => c.monthlyValue },
   { key: 'rx', label: 'Sinal óptico', align: 'right', value: (c) => fmtRx(c.rxPower) },
+  { key: 'ponDelta', label: 'Sinal vs PON', align: 'right', value: (c) => (c.ponDeltaDb == null ? '—' : `${c.ponDeltaDb > 0 ? '+' : ''}${c.ponDeltaDb.toFixed(1)} dB`) },
   { key: 'lan', label: 'Porta LAN', align: 'right', value: (c) => fmtLan(c.lanMbps) },
   { key: 'wifi', label: 'Wi-Fi', value: (c) => WIFI_SHORT[c.wifiGen] ?? '—' },
   { key: 'cpe', label: 'Equipamento (CPE)', value: (c) => c.cpeModel || '—' },

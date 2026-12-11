@@ -7,6 +7,11 @@ import type { DataColumn } from '@/components/ui/EngineDataModal'
 import { EngineScreen } from '@/features/engines/EngineScreen'
 import { FieldEngineConfigModal } from './FieldEngineConfigModal'
 
+// Média de SLA sem leitura (só protocolos em aberto ou só a pedido do cliente):
+// o score guarda 0 para ordenar, mas a tela mostra "—" para não parecer 0 dia.
+const avgSlaSemLeitura = (s: FieldEngineScore) =>
+  s.indicators?.find((i) => i.key === 'avgSla')?.value.startsWith('—') ?? false
+
 const DATA_COLUMNS: DataColumn[] = [
   { key: 'name', label: 'Cliente', value: (c) => c.customerName },
   { key: 'contract', label: 'Contrato', value: (c) => c.contractNumber || '—' },
@@ -15,7 +20,7 @@ const DATA_COLUMNS: DataColumn[] = [
   { key: 'protocols', label: 'Protocolos', align: 'right', value: (c) => c.protocolCount },
   { key: 'schedules', label: 'Agendamentos', align: 'right', value: (c) => c.scheduleCount },
   { key: 'slaLate', label: 'SLA atrasado', align: 'right', value: (c) => c.slaLateCount },
-  { key: 'avgSla', label: 'Média SLA (dias)', align: 'right', value: (c) => c.avgSlaDays },
+  { key: 'avgSla', label: 'Média SLA (dias)', align: 'right', value: (c) => (avgSlaSemLeitura(c as FieldEngineScore) ? '—' : c.avgSlaDays) },
   { key: 'reasons', label: 'Motivos', value: (c) => c.reasons.join(', ') || '—' },
   { key: 'techs', label: 'Técnicos', value: (c) => c.technicians.join(', ') || '—' },
 ]
@@ -46,7 +51,7 @@ export default function FieldEnginePage() {
       tableHeaders={['Protocolos', 'Média SLA']}
       columns={[
         { header: 'Protocolos', sortKey: 'protocolCount', cell: (s) => <span className="text-[10px] text-on-surface-variant font-mono">{s.protocolCount}p · <span className="text-risk-critical">{s.slaLateCount} atr.</span></span> },
-        { header: 'Média SLA', sortKey: 'avgSlaDays', cell: (s) => <span className="text-[10px] text-on-surface-variant font-mono">{s.avgSlaDays.toFixed(1)}d</span> },
+        { header: 'Média SLA', sortKey: 'avgSlaDays', cell: (s) => <span className="text-[10px] text-on-surface-variant font-mono">{avgSlaSemLeitura(s) ? '—' : `${s.avgSlaDays.toFixed(1)}d`}</span> },
       ]}
       dataTitle="Dados — Manutenção"
       dataColumns={DATA_COLUMNS}

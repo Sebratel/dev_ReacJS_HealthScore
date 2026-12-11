@@ -84,17 +84,352 @@ const FIELD_SCHED_JOIN = `
 left join service_desk_slots sds on sds.pre_reserved_assignment_id = a.id
 left join people p2 on p2.id = sds.resource_id
 `
+
+// ─── Agendamentos = visitas (item M6, parte 1 — decidido em 03/11/2026) ───
+// A agenda (service_desk_slots) é dividida em horários de 30 minutos. Uma visita
+// de 1 hora ocupa 2 horários seguidos, e o count(distinct sds.id) antigo contava
+// 2 "agendamentos". Exemplo conferido: contrato com 4 protocolos, 1 visita cada,
+// 2 horários seguidos cada → a tela mostrava 8.
+// Regra: no mesmo protocolo, horários encostados (um começa quando o anterior
+// termina) ou sobrepostos (dois técnicos no mesmo horário) formam 1 visita; um
+// intervalo entre eles abre outra. Vale para Manutenção e Instalação.
+// `body` = trecho "from … where …" que já traz c, a, sds e p2.
+const schedVisitsSql = (body) => `
+select contract_number,
+  count(*) filter (where begin_date is not null and (prev_end is null or prev_end < begin_date)) schedule_count,
+  array_remove(array_agg(distinct tech), null) technicians
+from (
+  select contract_number, tech, begin_date,
+    max(end_date) over (partition by aid order by begin_date, end_date, tech
+      rows between unbounded preceding and 1 preceding) prev_end
+  from (
+    select distinct c.contract_number, a.id aid, sds.begin_date, sds.end_date, p2.name tech
+    ${body}
+  ) s
+) v
+group by contract_number
+`
+
+// ─── Escopo da Manutenção (expurgo, item M1 do plano de ajustes) ──────────
+// Antes entrava todo protocolo de tipo ativo — instalação, financeiro, registro
+// de atendimento, cancelamento… — inclusive os resolvidos pelo suporte remoto. Medido
+// em 03/11/2026 (contratos ativos, protocolos desde 01/01/2026): só 11% dos
+// protocolos contados eram reparo feito por equipe de campo. A regra abaixo foi validada linha a linha pela área (planilha
+// "PROT MANUT HEALTH SCORE", coluna ANÁLISE) e reproduz as 593 combinações de
+// tipo × serviço × equipe sem divergência.
+//
+//   1. Tipo de protocolo de reparo (pelo CÓDIGO, que muda menos que o nome;
+//      btrim porque há código gravado com TAB no fim). Prevenção (136 e 138)
+//      fica fora por decisão da área: é iniciativa da empresa, não problema do
+//      cliente.
+//   2. Equipe ATUAL do protocolo é de campo. Suporte - Atendimento (77% dos
+//      protocolos de manutenção, quase todos sem visita) fica fora.
+//   3. Fora da Equipe Field Service, serviço de suporte remoto
+//      ("Suporte Técnico …") não conta, mesmo em equipe de campo.
+export const FIELD_MAINT_CODES = [
+  'MNT.CLN.TEC.052', // TEC - Suporte técnico
+  'MNT.CLN.TEC.134', // TEC-MANUT-ACESSO-CLI-INCIDENTE/PROBLEMA
+  'MNT.CLN.TEC.139', // TEC-MANUT-ACESSO-CLI-REQUISICAO
+  'MNT.CLN.TEC.137', // TEC-MANUT-ACESSO-CLI-INCIDENTE/RECORRENTE
+  'MNT.CLN.TEC.164', // TEC-MANUT-ACESSO-CLI-INTENCAO-CANCELAMENTO
+  'MNT.CLN.TEC.167', // TEC-MANUT-ACESSO-CLIENTE-CORP
+  'MNT.CLN.TEC.135', // TEC-ACESSO-CLI-RETORNO-PRIORITARIO
+  // 10/12/2026: reparo corporativo (Sebratel Empresas) que vai a campo. Com o
+  // filtro de equipe, só conta o que cai nas equipes de campo; o atendido pelo
+  // time interno (Manutenção Corporativo, COR) continua fora (PMO, P15).
+  'MNT.CLN.TEC.146', // TEC-CORP-MANUT-INCIDENTE/PROBLEMA
+]
+// 01/12/2026: 'Técnica [Nova Santa Rita]' saiu. Ela e a 'Técnica [Triunfo]'
+// atendiam o segmento de rádio, vendido (baixa em massa dos contratos em
+// 30/06/2026). Dos contratos de Nova Santa Rita com protocolo em 2026 só 5
+// seguem ativos (links IP corporativos) e, desde ago/2026, são atendidos por
+// COR, Corporativo, Suporte - Atendimento e Field Service.
+export const FIELD_TEAMS = [
+  'Equipe Field Service',
+  'Equipe de Reparo NHO/SLE/SPS',
+  'Equipe de Reparo EIO/CAN',
+  'Equipe de Tecnologia NHO/SLE/SPS',
+]
+const sqlList = (xs) => `array[${xs.map((x) => `'${x.replace(/'/g, "''")}'`).join(', ')}]`
+const FIELD_TEAM_JOIN = `
+left join teams tm on tm.id = a.team_id
+`
+// Item M10 (decidido em 03/11/2026): protocolo cancelado não conta — sai da
+// contagem, do SLA, da agenda, dos motivos e dos técnicos. O status fica em
+// assignment_incidents.incident_status_id (assignments.status vem sempre nulo);
+// 8 = cancelado, conferido contra a tela do Voalle. No escopo da Manutenção
+// eram 5,5% dos protocolos.
+// Vale também para a Instalação (INST_WHERE e as duas de coorte ATV), decidido
+// no mesmo dia.
+export const INCIDENT_STATUS_CANCELLED = 8
+// Escopo SEM o corte de cancelado: usado só pelas improdutivas (proposta de
+// 01/12/2026, decisão final do PMO). Protocolo cancelado continua fora da
+// contagem, do SLA, da agenda, dos motivos e dos técnicos (M10), mas a visita
+// improdutiva dele conta: o cliente pediu e o técnico se deslocou.
+const FIELD_SCOPE_ALL_STATUS = `
+  btrim(it.code) = any(${sqlList(FIELD_MAINT_CODES)})
+  and btrim(tm.title) = any(${sqlList(FIELD_TEAMS)})
+  and not (btrim(tm.title) <> 'Equipe Field Service' and coalesce(cs.title, '') ilike 'Suporte T_cnico%')
+`
+const FIELD_SCOPE = `${FIELD_SCOPE_ALL_STATUS}
+  and ai.incident_status_id is distinct from ${INCIDENT_STATUS_CANCELLED}
+`
+// ─── Improdutivas (M6 e Instalação, decididos em 03/11/2026) ─────────────
+// A agenda (service_desk_slots) guarda só a reserva atual: remarcação não deixa
+// rastro lá (L3). O rastro fica no relato da visita: o técnico registra o motivo
+// da improdutiva como código no texto (reports.description: MAN.*, INST.*,
+// OPER.*), em uso desde jan/2026. As queries devolvem TODOS os códigos achados,
+// por contrato; quem decide o peso (a favor ou contra) é a tabela em
+// src/utils/improdutive.ts. Vale o significado do código, e a área é a do
+// protocolo — o técnico às vezes usa o código da outra área.
+// Código 2.015 ("2.015 - REL - IMPRODUTIVO - Fechamento de Instalação de
+// Fibra", 01/12/2026): formulário de fechamento do app que marca a visita como
+// improdutiva SEM código de motivo — o motivo vai em texto livre. Em 2026
+// (jan–out; some depois de 13/10) houve visitas de instalação só com ele,
+// invisíveis até aqui. Entra como código próprio, causa 'processo' e 0 ponto
+// (src/utils/improdutive.ts): aparece na tela e o PMO decide o peso. Não entra
+// quando a mesma visita (protocolo, dia) já tem um código MAN/INST/OPER em
+// outro relato — a visita já está contada por ele.
+// Código 2.016 ("INST - IMPRODUTIVO - ERRO BACKOFFICE", cadastrado no Voalle
+// em 17/10/2026, incluído em 10/12/2026): formulário com motivo próprio (erro
+// do backoffice, causa da empresa); vale quando o relato não traz código
+// MAN/INST/OPER.
+const IMPROD_CODE_SQL = `(case
+    when r.description ~ '(MAN|INST|OPER)\\.[0-9]{3}'
+      then substring(r.description from '((?:MAN|INST|OPER)\\.[0-9]{3})')
+    when r.description ~ '2\\.016\\s*-' then '2.016'
+    when r.description ~ '2\\.015\\s*-' and not exists (
+      select 1 from reports r2
+      where r2.assignment_id = a.id and r2.id <> r.id
+        and r2.beginning_date::date = r.beginning_date::date
+        and r2.description ~ '(MAN|INST|OPER)\\.[0-9]{3}')
+      then '2.015'
+  end)`
+// Contagem por VISITA E CÓDIGO (proposta de 01/12/2026, decidida em 10/12/2026 — P13):
+// as queries agrupam por contrato e código, então cada (protocolo, dia do
+// relato) conta 1 por código. Relato repetido da mesma visita não soma de
+// novo; dois motivos diferentes no mesmo dia continuam valendo 2. Medido em
+// 01/12/2026 (Manutenção 2026, sem cancelados): poucos contratos mudam, com
+// diferença máxima de 4.
+const IMPROD_COUNT_SQL = `count(distinct (a.id, r.beginning_date::date))`
+// ─── Agendamento a pedido do cliente (item M7, decidido em 05/11/2026) ────
+// Fonte: checklist de abertura (assignment_incidents.beginning_checklist, item
+// "Pedido do Cliente"); sem checklist, a máscara do relato ("Motivo da Data:
+// ( ) Conforme Agenda ( ) Pedido do Cliente"); protocolos criados a partir de
+// CHECKLIST_ONLY_FROM usam só o checklist. Vale o que está registrado, mesmo
+// quando o atendente marca pedido sem motivo (decisão da área).
+// Desfecho de cada protocolo a pedido:
+//   ok     = sem improdutiva e encerrado no dia agendado (ou antes) → +, sem atraso, fora da média
+//   neutro = teve improdutiva do cliente, nenhuma da empresa       → sem atraso, fora da média
+//   falha  = improdutiva da empresa ou encerrado depois do dia     → atraso normal e −
+// Os códigos de improdutiva espelham src/utils/improdutive.ts (teste garante).
+export const CHECKLIST_ONLY_FROM = '2026-11-01'
+export const IMPROD_EMPRESA_CODES = ['MAN.001', 'MAN.004', 'MAN.005', 'MAN.006', 'MAN.007', 'MAN.010', 'MAN.012', 'MAN.013',
+  'INST.004', 'INST.005', 'INST.007', 'INST.008', 'INST.009', 'INST.010', 'INST.011', 'INST.012',
+  'INST.014', 'INST.015', 'INST.017', 'INST.018', 'INST.019', 'INST.023', 'OPER.001', 'OPER.002', '2.016']
+export const IMPROD_CLIENTE_CODES = ['MAN.002', 'MAN.003', 'MAN.008', 'MAN.009', 'MAN.011',
+  'INST.001', 'INST.002', 'INST.003', 'INST.006', 'INST.013', 'INST.016', 'INST.020', 'INST.021',
+  'INST.022', 'INST.024', 'INST.025', 'INST.026', 'INST.027']
+// `protBody` = "from … where …" dos protocolos de manutenção (com c, a, ai).
+const clientRequestSql = (protBody) => String.raw`
+with prot as materialized (
+  select a.id assignment_id, max(c.contract_number) contract_number, max(a.created) criado,
+    (max(a.conclusion_date) > max(ai.responsible_final_date))
+      or (max(a.conclusion_date) is null and max(ai.responsible_final_date) < now()) atrasado,
+    case when max(a.conclusion_date) is not null
+      then (extract(epoch from (max(a.conclusion_date) - max(a.created))) / 86400.0)::numeric end sla_days,
+    max(a.conclusion_date) encerrado
+  ${protBody}
+  group by a.id
+),
+checklist as materialized (
+  select p.assignment_id,
+         max(case when lower(item->>'label') like 'pedido do cliente%' then item->>'value' end) pedido_valor
+  from prot p
+  cross join lateral (
+    select ai.beginning_checklist ck
+    from assignment_incidents ai
+    where ai.assignment_id = p.assignment_id
+      and ai.beginning_checklist is not null and ai.beginning_checklist <> ''
+      and left(btrim(ai.beginning_checklist), 1) in ('[', '{')
+  ) x
+  cross join lateral (
+    select case when jsonb_typeof(x.ck::jsonb) = 'array' then x.ck::jsonb
+                else (select jsonb_agg(v) from jsonb_each(x.ck::jsonb) as e(k, v)) end arr
+  ) n
+  cross join lateral jsonb_array_elements(n.arr) as item
+  group by p.assignment_id
+),
+mascara as materialized (
+  select p.assignment_id,
+         (substring(lower(norm.txt) from 'motivo da data:(.*?)conforme agenda')  ~ '\([^)]*x[^)]*\)') conforme_marc,
+         (substring(lower(norm.txt) from 'conforme agenda(.*?)pedido do cliente') ~ '\([^)]*x[^)]*\)') pedido_marc
+  from prot p
+  cross join lateral (
+    select r.description
+    from reports r
+    where r.assignment_id = p.assignment_id and r.description ilike '%Motivo da Data:%'
+    order by r.beginning_date
+    limit 1
+  ) m
+  cross join lateral (
+    select replace(regexp_replace(regexp_replace(regexp_replace(
+             translate(m.description, chr(160) || chr(8199) || chr(8239), '   '),
+           '(?i)<br\s*/?>', E'\n', 'g'), '(?i)</p\s*>', E'\n', 'g'),
+         '<[^>]+>', '', 'g'), '*', '') txt
+  ) norm
+  where p.criado < '${CHECKLIST_ONLY_FROM}'
+),
+pedido as materialized (
+  select p.assignment_id, p.encerrado
+  from prot p
+  left join checklist c on c.assignment_id = p.assignment_id
+  left join mascara m on m.assignment_id = p.assignment_id
+  where case when lower(c.pedido_valor) in ('1','sim','s','true','t') then true
+             when lower(c.pedido_valor) in ('0','não','nao','n','false','f') then false
+             when p.criado >= '${CHECKLIST_ONLY_FROM}' then false
+             else coalesce(m.pedido_marc and not m.conforme_marc, false) end
+),
+slot as materialized (
+  select p.assignment_id, s.inicio_agendado
+  from pedido p
+  cross join lateral (
+    select min(sds.begin_date) inicio_agendado
+    from service_desk_slots sds
+    where sds.pre_reserved_assignment_id = p.assignment_id
+  ) s
+),
+improd as materialized (
+  select p.assignment_id, i.imp_empresa, i.imp_cliente
+  from pedido p
+  cross join lateral (
+    select
+      bool_or(substring(r.description from '((?:MAN|INST|OPER)\.[0-9]{3})') = any(${sqlList(IMPROD_EMPRESA_CODES)})) imp_empresa,
+      bool_or(substring(r.description from '((?:MAN|INST|OPER)\.[0-9]{3})') = any(${sqlList(IMPROD_CLIENTE_CODES)})) imp_cliente
+    from reports r
+    where r.assignment_id = p.assignment_id
+  ) i
+),
+resultado as (
+  select p.contract_number, p.atrasado, p.sla_days,
+    case when pd.assignment_id is null then null
+         when coalesce(i.imp_empresa, false) then 'falha'
+         when coalesce(i.imp_cliente, false) then 'neutro'
+         when p.encerrado is null or s.inicio_agendado is null then null
+         when p.encerrado::date <= s.inicio_agendado::date then 'ok'
+         else 'falha' end desfecho
+  from prot p
+  left join pedido pd on pd.assignment_id = p.assignment_id
+  left join slot s on s.assignment_id = p.assignment_id
+  left join improd i on i.assignment_id = p.assignment_id
+)
+select contract_number,
+  count(*) filter (where desfecho = 'ok') pedido_ok,
+  count(*) filter (where desfecho = 'falha') pedido_falha,
+  count(*) filter (where desfecho = 'neutro') pedido_neutro,
+  count(*) filter (where desfecho in ('ok', 'neutro') and atrasado) atrasos_perdoados,
+  round(avg(sla_days) filter (where coalesce(desfecho, '') not in ('ok', 'neutro') and sla_days is not null), 2) avg_sla_restante
+from resultado
+group by contract_number
+having count(*) filter (where desfecho is not null) > 0
+`
 const FIELD_WHERE = `
-where (it.active is true or cs.title in ('Equipe reparo','Equipe tecnologia'))
+where ${FIELD_SCOPE}
+  and a.created >= '${FROM_DATE}'
+  and c.v_status <> 'Cancelado'
+`
+// Improdutivas da Manutenção: mesmo escopo, com protocolo cancelado.
+const FIELD_WHERE_IMPROD = `
+where ${FIELD_SCOPE_ALL_STATUS}
   and a.created >= '${FROM_DATE}'
   and c.v_status <> 'Cancelado'
 `
 
 // ─── Installation Engine — protocolos de instalação (ATV) ─────
+// Escopo da Instalação (decidido em 10/12/2026): conta o que vai a
+// campo.
+//  - Telefonia fica fora (atendimento remoto, sem visita nem equipamento), como
+//    na Manutenção.
+//  - Tipo corporativo (CORP no código ou no título; ATV.EMP = Sebratel
+//    Empresas) só conta quando o protocolo foi agendado no campo. A maioria das
+//    ativações corporativas é feita pelo time interno (Comercial/Instalação
+//    Corporativo), sem visita.
+//  - Os demais ATV contam como antes, agendados ou não: o protocolo residencial
+//    em aberto, ainda sem agenda, é justamente o que pode estar atrasando.
+// A equipe não serve de critério: é a que está com o protocolo hoje (depois da
+// instalação, quase todos ficam com o Financeiro).
+export const INST_PHONE_CODES = [
+  'ATV.CLN.TEC.011', // TEC - Instalação Telefonia
+  'ATV.CLN.TEC.013', // TEC - Instalação Telefonia com Portabilidade - Telefonia
+  'ATV.CLN.TEC.024', // TEC - Telefonia - Reativação
+]
+const INST_TYPE_SCOPE = `it.code like 'ATV%'
+  and btrim(it.code) <> all(${sqlList(INST_PHONE_CODES)})
+  and (not (it.code ilike '%CORP%' or it.title ilike '%CORP%' or it.code like 'ATV.EMP%')
+       or exists (select 1 from service_desk_slots sx where sx.pre_reserved_assignment_id = a.id))`
 const INST_WHERE = `
-where it.active is true and it.code like 'ATV%'
+where it.active is true and ${INST_TYPE_SCOPE}
+  and ai.incident_status_id is distinct from ${INCIDENT_STATUS_CANCELLED}
   and a.created >= '${FROM_DATE}'
   and c.v_status <> 'Cancelado'
+`
+// Improdutivas da Instalação: mesmo escopo, com protocolo cancelado.
+const INST_WHERE_IMPROD = `
+where it.active is true and ${INST_TYPE_SCOPE}
+  and a.created >= '${FROM_DATE}'
+  and c.v_status <> 'Cancelado'
+`
+
+// ─── Jornada da instalação (itens M8 e M12, decididos em 06/11/2026) ──────
+// M12: o fim da instalação é a 1ª ALOCAÇÃO do patrimônio no protocolo
+// (patrimony_packing_list_items.created): registrada logo depois da visita e
+// antes da entrada no Financeiro, que deixa de contar. Sem alocação (ex.:
+// telefonia), vale o encerramento, como antes.
+const INST_ALLOC_SQL = (assignmentRef, upTo = '') => `(select min(plis.created)
+      from patrimony_packing_lists ppl
+      join patrimony_packing_list_items plis on plis.patrimony_packing_list_id = ppl.id
+      where ppl.assignment_id = ${assignmentRef}${upTo})`
+// Ação de agendar do BKO = 1º relato de agendamento (mesma regra do projeto SLA
+// BKO), não o horário reservado na agenda.
+const BKO_SCHEDULE_REPORT = `(r.description ilike '%agendad%' or r.description ilike '%agendamento%')
+        and (r.description ilike '%turno%' or r.description ilike '%agendad%para%' or r.description ilike '%agendamento%para%')`
+// M8: por contrato vale SÓ a 1ª instalação (1º protocolo ATV não cancelado,
+// pela abertura, de qualquer data e tipo ATV, ativo ou não): as seguintes são
+// ajuste, duplicidade, teste ou troca de endereço (conferido em 06/11/2026). A
+// 1ª entra se foi aberta na janela. As horas (úteis no BKO, corridas na
+// instalação) e o A1 do uMov são calculados no ETL (scripts/sla/journey.mjs).
+// Datas saem como texto local: o motor de horas úteis trabalha em horário de
+// parede. O CPF (só dígitos) é a chave do cruzamento com o uMov e não vai para
+// o snapshot.
+const installJourneySql = ({ scope, window, upTo = '' }) => `
+with prim as materialized (
+  select distinct on (c.id)
+    c.contract_number, a.id assignment_id, ai.protocol, a.created aberto,
+    c.created contrato_criado, c.seller_1_id, ai.client_id
+  from assignment_incidents ai
+  join assignments a on a.id = ai.assignment_id
+  join incident_types it on it.id = ai.incident_type_id
+  join contract_service_tags cst on cst.id = ai.contract_service_tag_id
+  join contracts c on c.id = cst.contract_id
+  where ${INST_TYPE_SCOPE}
+    and ai.incident_status_id is distinct from ${INCIDENT_STATUS_CANCELLED}
+    and ${scope}
+  order by c.id, a.created, a.id
+)
+select p.contract_number, p.protocol protocolo,
+  (select isc.title from people_crm_informations pci
+     join industry_sectors isc on isc.id = pci.industry_sector_id
+    where pci.person_id = p.seller_1_id limit 1) canal,
+  regexp_replace(coalesce(pe.tx_id, ''), '\\D', '', 'g') cpf,
+  to_char(p.contrato_criado, 'YYYY-MM-DD HH24:MI:SS') contrato_criado,
+  to_char(p.aberto, 'YYYY-MM-DD HH24:MI:SS') aberto,
+  to_char((select min(r.beginning_date) from reports r
+            where r.assignment_id = p.assignment_id
+              and ${BKO_SCHEDULE_REPORT}${upTo.replace('{{col}}', 'r.beginning_date')}), 'YYYY-MM-DD HH24:MI:SS') agendamento,
+  to_char(${INST_ALLOC_SQL('p.assignment_id', upTo.replace('{{col}}', 'plis.created'))}, 'YYYY-MM-DD HH24:MI:SS') primeira_alocacao
+from prim p
+left join people pe on pe.id = p.client_id
+where ${window}
 `
 
 // ─── Relationship Engine — protocolos de relacionamento ───────
@@ -148,7 +483,11 @@ const COHORT_BASE_COLUMNS = `
   p2.name seller_name, p2.gender seller_gender, p2.birth_date seller_birth, p2.created seller_admitted,
   c.contract_number, c.created created_contract, c.cancellation_date, c.cancellation_motive,
   pf.title payment_form, sp.selling_price, sp.title plan_name,
-  p.city, p.neighborhood
+  p.city, p.neighborhood,
+  -- C4/D7: só o TIPO de pessoa, nunca o documento (até 11 dígitos = PF, 12 a 14 = PJ)
+  case when length(regexp_replace(coalesce(p.tx_id, ''), '\\D', '', 'g')) = 0 then null
+       when length(regexp_replace(coalesce(p.tx_id, ''), '\\D', '', 'g')) <= 11 then 'pf'
+       when length(regexp_replace(coalesce(p.tx_id, ''), '\\D', '', 'g')) <= 14 then 'pj' end person_type
 `
 const COHORT_BASE_JOINS = `
 from contracts c
@@ -267,10 +606,24 @@ group by ym order by ym
   },
   {
     id: 'Q_COMM_HOODS', engine: 'comercial', db: 'postgres',
-    title: 'Bairros (distintos + contagem)',
-    description: 'Bairros distintos com nº de contratos.',
+    title: 'Bairros (distintos por cidade + contagem)',
+    description: 'Bairros distintos com nº de contratos, na chave "Cidade · Bairro" (C1, 09/11/2026): bairros de mesmo nome em cidades diferentes são índices diferentes. Mesmas fallbacks do ETL.',
     params: [],
-    sql: `select coalesce(ac.neighborhood,'(s/ bairro)') v, count(distinct c.id) n ${BASE_FROM} group by 1 order by n desc`,
+    sql: `select coalesce(nullif(btrim(ac.city), ''), 'Não informado') || ' · ' || coalesce(nullif(btrim(ac.neighborhood), ''), '(s/ bairro)') v, count(distinct c.id) n ${BASE_FROM} group by 1 order by n desc`,
+  },
+  {
+    id: 'Q_COMM_CHANNEL', engine: 'comercial', db: 'postgres',
+    title: 'Canal de venda por contrato (C6)',
+    description: 'Setor do vendedor 1 do contrato no CRM (Vendedor Externo / Vendedor Interno / Corporativo; vazio = sem canal), a mesma fonte do projeto SLA BKO. Usada pelo ETL e pela coorte de cancelados.',
+    params: ['$1 = contract_numbers (text[])'],
+    sql: `
+select c.contract_number,
+  (select isc.title from people_crm_informations pci
+     join industry_sectors isc on isc.id = pci.industry_sector_id
+    where pci.person_id = c.seller_1_id limit 1) setor
+from contracts c
+where c.contract_number::text = any($1::text[])
+`,
   },
   {
     id: 'Q_COMM_CGENDER', engine: 'comercial', db: 'postgres',
@@ -311,7 +664,7 @@ group by c.contract_number
   {
     id: 'Q_FIELD_PROT', engine: 'field', db: 'postgres',
     title: 'Protocolos / SLA de manutenção por contrato',
-    description: 'Contagem de protocolos, atrasos de SLA e SLA médio (nível protocolo).',
+    description: 'Contagem de protocolos, atrasos de SLA e SLA médio (nível protocolo). Só reparo feito pela equipe de campo: tipos em FIELD_MAINT_CODES e equipe em FIELD_TEAMS (ver comentário do escopo).',
     params: ['$1 = contract_numbers (text[])'],
     sql: `
 select contract_number,
@@ -324,7 +677,7 @@ from (
       or (max(a.conclusion_date) is null and max(ai.responsible_final_date) < now()) late,
     case when max(a.conclusion_date) is not null
       then extract(epoch from (max(a.conclusion_date) - max(a.created))) / 86400.0 end sla_days
-  ${FIELD_FROM} ${FIELD_WHERE}
+  ${FIELD_FROM} ${FIELD_TEAM_JOIN} ${FIELD_WHERE}
     and c.contract_number::text = any($1::text[])
   group by a.id, c.contract_number
 ) q
@@ -334,16 +687,35 @@ group by contract_number
   {
     id: 'Q_FIELD_SCHED', engine: 'field', db: 'postgres',
     title: 'Agendamentos e técnicos de manutenção por contrato',
-    description: 'Nº de agendamentos e técnicos por contrato.',
+    description: 'Nº de visitas agendadas (horários de 30 min seguidos do mesmo protocolo contam 1) e técnicos por contrato.',
+    params: ['$1 = contract_numbers (text[])'],
+    sql: schedVisitsSql(`
+${FIELD_FROM} ${FIELD_TEAM_JOIN} ${FIELD_SCHED_JOIN} ${FIELD_WHERE}
+  and c.contract_number::text = any($1::text[])
+`),
+  },
+  {
+    id: 'Q_FIELD_IMPROD', engine: 'field', db: 'postgres',
+    title: 'Improdutivas de manutenção por contrato',
+    description: 'Visitas improdutivas por código de motivo (MAN/INST/OPER no texto do relato), por contrato, nos protocolos de manutenção do escopo, inclusive os cancelados. Conta 1 por visita (protocolo × dia) e código. O peso de cada código está em src/utils/improdutive.ts.',
     params: ['$1 = contract_numbers (text[])'],
     sql: `
-select c.contract_number,
-  count(distinct sds.id) schedule_count,
-  array_remove(array_agg(distinct p2.name), null) technicians
-${FIELD_FROM} ${FIELD_SCHED_JOIN} ${FIELD_WHERE}
+select c.contract_number, ${IMPROD_CODE_SQL} codigo, ${IMPROD_COUNT_SQL} n
+${FIELD_FROM} ${FIELD_TEAM_JOIN}
+join reports r on r.assignment_id = a.id
+${FIELD_WHERE_IMPROD}
+  and ${IMPROD_CODE_SQL} is not null
   and c.contract_number::text = any($1::text[])
-group by c.contract_number
+group by 1, 2
 `,
+  },
+  {
+    id: 'Q_FIELD_CLIENT_REQ', engine: 'field', db: 'postgres',
+    title: 'Agendamento a pedido do cliente (M7) por contrato',
+    description: 'Protocolos de manutenção a pedido do cliente (checklist; sem checklist, a máscara do relato; a partir de CHECKLIST_ONLY_FROM só o checklist) e o desfecho: atendido no dia (ok), remarcado pelo cliente (neutro) ou falha nossa (falha). Traz os atrasos perdoados e a média de SLA sem os protocolos perdoados.',
+    params: ['$1 = contract_numbers (text[])'],
+    sql: clientRequestSql(`${FIELD_FROM} ${FIELD_TEAM_JOIN} ${FIELD_WHERE}
+  and c.contract_number::text = any($1::text[])`),
   },
   {
     id: 'Q_FIELD_REASONS', engine: 'field', db: 'postgres',
@@ -354,7 +726,7 @@ group by c.contract_number
 select contract_number, array_remove(array_agg(distinct cat), null) reasons
 from (
   select c.contract_number, unnest(array[ssc1.title, ssc2.title, ssc3.title, ssc4.title]) cat
-  ${FIELD_FROM} ${FIELD_CAT_JOIN} ${FIELD_WHERE}
+  ${FIELD_FROM} ${FIELD_TEAM_JOIN} ${FIELD_CAT_JOIN} ${FIELD_WHERE}
     and c.contract_number::text = any($1::text[])
 ) q
 where cat is not null and cat <> ''
@@ -369,7 +741,7 @@ group by contract_number
     sql: `
 select cat v, count(distinct pid) n from (
   select a.id pid, unnest(array[ssc1.title, ssc2.title, ssc3.title, ssc4.title]) cat
-  ${FIELD_FROM} ${FIELD_CAT_JOIN} ${FIELD_WHERE}
+  ${FIELD_FROM} ${FIELD_TEAM_JOIN} ${FIELD_CAT_JOIN} ${FIELD_WHERE}
 ) q where cat is not null and cat <> '' group by cat order by n desc
 `,
   },
@@ -380,7 +752,7 @@ select cat v, count(distinct pid) n from (
     params: [],
     sql: `
 select p2.name v, count(distinct a.id) n
-${FIELD_FROM} ${FIELD_SCHED_JOIN} ${FIELD_WHERE} and p2.id is not null
+${FIELD_FROM} ${FIELD_TEAM_JOIN} ${FIELD_SCHED_JOIN} ${FIELD_WHERE} and p2.id is not null
 group by p2.name order by n desc
 `,
   },
@@ -389,7 +761,7 @@ group by p2.name order by n desc
   {
     id: 'Q_INST_PROT', engine: 'instalacao', db: 'postgres',
     title: 'Protocolos / SLA de instalação por contrato',
-    description: 'Protocolos, atraso de SLA, SLA médio e venda→agenda (nível protocolo).',
+    description: 'Protocolos e atraso de SLA (nível protocolo). M12: o prazo é medido até a 1ª alocação do patrimônio (sem alocação, o encerramento). SLA médio e venda→agenda seguem na saída, só informativos (M8).',
     params: ['$1 = contract_numbers (text[])'],
     sql: `
 select contract_number,
@@ -399,8 +771,9 @@ select contract_number,
   round(avg(s2a_days) filter (where s2a_days is not null)::numeric, 2) sale_to_schedule_days
 from (
   select a.id pid, c.contract_number,
-    (max(a.conclusion_date) > max(ai.responsible_final_date))
-      or (max(a.conclusion_date) is null and max(ai.responsible_final_date) < now()) late,
+    -- M12: o prazo é medido até a 1ª alocação do patrimônio (sem alocação, o encerramento)
+    (coalesce(${INST_ALLOC_SQL('a.id')}, max(a.conclusion_date)) > max(ai.responsible_final_date))
+      or (coalesce(${INST_ALLOC_SQL('a.id')}, max(a.conclusion_date)) is null and max(ai.responsible_final_date) < now()) late,
     case when max(a.conclusion_date) is not null
       then extract(epoch from (max(a.conclusion_date) - max(a.created))) / 86400.0 end sla_days,
     case when min(sds.begin_date) is not null
@@ -415,15 +788,57 @@ group by contract_number
   {
     id: 'Q_INST_SCHED', engine: 'instalacao', db: 'postgres',
     title: 'Agendamentos e técnicos de instalação por contrato',
-    description: 'Nº de agendamentos e técnicos de instalação por contrato.',
+    description: 'Nº de visitas agendadas de instalação (horários de 30 min seguidos do mesmo protocolo contam 1) e técnicos por contrato.',
     params: ['$1 = contract_numbers (text[])'],
-    sql: `
-select c.contract_number,
-  count(distinct sds.id) schedule_count,
-  array_remove(array_agg(distinct p2.name), null) technicians
+    sql: schedVisitsSql(`
 ${FIELD_FROM} ${FIELD_SCHED_JOIN} ${INST_WHERE}
   and c.contract_number::text = any($1::text[])
-group by c.contract_number
+`),
+  },
+  {
+    id: 'Q_INST_IMPROD', engine: 'instalacao', db: 'postgres',
+    title: 'Improdutivas de instalação por contrato',
+    description: 'Visitas improdutivas por código de motivo (INST/MAN/OPER no texto do relato), por contrato, nos protocolos de instalação (ATV), inclusive os cancelados. Conta 1 por visita (protocolo × dia) e código. O peso de cada código está em src/utils/improdutive.ts.',
+    params: ['$1 = contract_numbers (text[])'],
+    sql: `
+select c.contract_number, ${IMPROD_CODE_SQL} codigo, ${IMPROD_COUNT_SQL} n
+${FIELD_FROM}
+join reports r on r.assignment_id = a.id
+${INST_WHERE_IMPROD}
+  and ${IMPROD_CODE_SQL} is not null
+  and c.contract_number::text = any($1::text[])
+group by 1, 2
+`,
+  },
+  {
+    id: 'Q_INST_JOURNEY', engine: 'instalacao', db: 'postgres',
+    title: 'Jornada da 1ª instalação por contrato (M8/M12)',
+    description: 'Só a 1ª instalação do contrato (1º protocolo ATV não cancelado): canal do vendedor, CPF (cruzamento com o uMov), cadastro do contrato, abertura, ação de agendar (1º relato de agendamento) e 1ª alocação do patrimônio. As horas e o A1 do uMov são calculados no ETL.',
+    params: ['$1 = contract_numbers (text[])'],
+    sql: installJourneySql({
+      scope: 'c.contract_number::text = any($1::text[])',
+      window: `p.aberto >= '${FROM_DATE}'`,
+    }),
+  },
+  {
+    id: 'Q_UMOV_SALES', engine: 'instalacao', db: 'postgres',
+    title: 'Vendas para o cruzamento com o uMov (M8)',
+    description: 'Todos os contratos com protocolo de instalação (ATV) cadastrados desde $1, de qualquer status — inclusive cancelados antes de agendar. Servem só para a regra "um pedido gera uma venda" do SLA BKO: o ciclo do uMov fica com a 1ª venda cadastrada, mesmo que ela tenha sido cancelada. Sem isso, a venda refeita herdava o envio da cancelada (conferido em 09/11/2026 contra o dashboard comercial: 142 casos).',
+    params: ['$1 = data inicial (cadastro do contrato)'],
+    sql: `
+select c.contract_number,
+  to_char(c.created, 'YYYY-MM-DD HH24:MI:SS') contrato_criado,
+  (select isc.title from people_crm_informations pci
+     join industry_sectors isc on isc.id = pci.industry_sector_id
+    where pci.person_id = c.seller_1_id limit 1) canal,
+  regexp_replace(coalesce(p.tx_id, ''), '\\D', '', 'g') cpf
+from contracts c
+left join people p on p.id = c.client_id
+where c.created >= $1::date
+  and exists (select 1 from contract_service_tags cst
+              join assignment_incidents ai on ai.contract_service_tag_id = cst.id
+              join incident_types it on it.id = ai.incident_type_id
+              where cst.contract_id = c.id and it.code like 'ATV%')
 `,
   },
   {
@@ -563,10 +978,10 @@ group by mhs.splitter_code
   {
     id: 'Q_NET_INFRA', engine: 'rede', db: 'postgres',
     title: 'Infra de rede dos clientes (PostgreSQL)',
-    description: 'Site/concentrador/AP/splitter/slot/pon dos clientes (TODA a base passada, não só splitters com massiva). O cruzamento com massivas é feito no ETL por splitter_code.',
-    params: ['$1 = client_ids (text[])'],
+    description: 'Site/concentrador/AP/splitter/slot/pon por CONTRATO (TODA a base passada, não só splitters com massiva). O cruzamento com massivas é feito no ETL por splitter_code, contrato a contrato (scripts/net/networkJoin.mjs). Até 10/12/2026 vinha por cliente e o contrato somava as massivas dos splitters de todos os contratos do cliente (RD1).',
+    params: ['$1 = contract_numbers (text[])'],
     sql: `
-select p.id::text client_id, as3.code splitter_code,
+select c.contract_number::text contract_number, as3.code splitter_code,
   as2.title site, ac2.title concentrator, aap.title access_point, as3.title splitter,
   ac.slot_olt slot, ac.port_olt pon
 from authentication_contracts ac
@@ -576,8 +991,7 @@ left join contracts c on c.id = ac.contract_id
 left join authentication_sites as2 on as2.id = ac2.authentication_site_id
 left join authentication_splitter_ports asp on asp.authentication_contract_id = ac.id
 left join authentication_splitters as3 on as3.id = asp.authentication_splitter_id
-left join people p on p.id = c.client_id
-where p.id::text = any($1::text[])
+where c.contract_number::text = any($1::text[])
 `,
   },
   {
@@ -1091,7 +1505,8 @@ from (
   left join contract_service_tags cst on cst.id = ai.contract_service_tag_id
   left join contracts c on c.id = cst.contract_id
   left join catalog_services cs on cs.id = ai.catalog_service_id
-  where (it.active is true or cs.title in ('Equipe reparo','Equipe tecnologia'))
+  left join teams tm on tm.id = a.team_id
+  where ${FIELD_SCOPE}
     and a.created >= $2::date and a.created < ($3::date + 1) and {{statusFilter}}
     and c.contract_number::text = any($1::text[])
   group by a.id, c.contract_number
@@ -1103,22 +1518,57 @@ group by contract_number`,
     title: 'Coorte — agendamentos/técnicos de manutenção por contrato',
     description: 'Nº de agendamentos e técnicos (manutenção). $1 = contract_numbers, $2 = from, $3 = to.',
     params: ['$1 = contract_numbers', '$2 = from', '$3 = to'],
-    sql: `
-select c.contract_number,
-  count(distinct sds.id) schedule_count,
-  array_remove(array_agg(distinct p2.name), null) technicians
+    sql: schedVisitsSql(`
 from assignment_incidents ai
 left join assignments a on a.id = ai.assignment_id
 left join incident_types it on it.id = ai.incident_type_id
 left join contract_service_tags cst on cst.id = ai.contract_service_tag_id
 left join contracts c on c.id = cst.contract_id
 left join catalog_services cs on cs.id = ai.catalog_service_id
+  left join teams tm on tm.id = a.team_id
 left join service_desk_slots sds on sds.pre_reserved_assignment_id = a.id
 left join people p2 on p2.id = sds.resource_id
-where (it.active is true or cs.title in ('Equipe reparo','Equipe tecnologia'))
+where ${FIELD_SCOPE}
   and a.created >= $2::date and a.created < ($3::date + 1) and {{statusFilter}}
   and c.contract_number::text = any($1::text[])
-group by c.contract_number`,
+`),
+  },
+  {
+    id: 'Q_COH_FIELD_IMPROD', engine: 'cancelados', db: 'postgres',
+    title: 'Coorte — improdutivas de manutenção por contrato',
+    description: 'Visitas improdutivas por código de motivo (manutenção, inclusive protocolo cancelado; 1 por visita e código). $1 = contract_numbers, $2 = from, $3 = to.',
+    params: ['$1 = contract_numbers', '$2 = from', '$3 = to'],
+    sql: `
+select c.contract_number, ${IMPROD_CODE_SQL} codigo, ${IMPROD_COUNT_SQL} n
+from assignment_incidents ai
+left join assignments a on a.id = ai.assignment_id
+left join incident_types it on it.id = ai.incident_type_id
+left join contract_service_tags cst on cst.id = ai.contract_service_tag_id
+left join contracts c on c.id = cst.contract_id
+left join catalog_services cs on cs.id = ai.catalog_service_id
+left join teams tm on tm.id = a.team_id
+join reports r on r.assignment_id = a.id
+where ${FIELD_SCOPE_ALL_STATUS}
+  and a.created >= $2::date and a.created < ($3::date + 1) and {{statusFilter}}
+  and ${IMPROD_CODE_SQL} is not null
+  and c.contract_number::text = any($1::text[])
+group by 1, 2`,
+  },
+  {
+    id: 'Q_COH_FIELD_CLIENT_REQ', engine: 'cancelados', db: 'postgres',
+    title: 'Coorte — agendamento a pedido do cliente (M7) por contrato',
+    description: 'Mesma regra do Q_FIELD_CLIENT_REQ na janela da coorte. $1 = contract_numbers, $2 = from, $3 = to.',
+    params: ['$1 = contract_numbers', '$2 = from', '$3 = to'],
+    sql: clientRequestSql(`from assignment_incidents ai
+left join assignments a on a.id = ai.assignment_id
+left join incident_types it on it.id = ai.incident_type_id
+left join contract_service_tags cst on cst.id = ai.contract_service_tag_id
+left join contracts c on c.id = cst.contract_id
+left join catalog_services cs on cs.id = ai.catalog_service_id
+left join teams tm on tm.id = a.team_id
+where ${FIELD_SCOPE}
+  and a.created >= $2::date and a.created < ($3::date + 1) and {{statusFilter}}
+  and c.contract_number::text = any($1::text[])`),
   },
   {
     id: 'Q_COH_FIELD_REASONS', engine: 'cancelados', db: 'postgres',
@@ -1135,12 +1585,13 @@ from (
   left join contract_service_tags cst on cst.id = ai.contract_service_tag_id
   left join contracts c on c.id = cst.contract_id
   left join catalog_services cs on cs.id = ai.catalog_service_id
+  left join teams tm on tm.id = a.team_id
   left join solicitation_category_matrices scm on scm.id = ai.solicitation_category_matrix_id
   left join solicitation_service_categories ssc1 on ssc1.id = scm.service_category_id_1
   left join solicitation_service_categories ssc2 on ssc2.id = scm.service_category_id_2
   left join solicitation_service_categories ssc3 on ssc3.id = scm.service_category_id_3
   left join solicitation_service_categories ssc4 on ssc4.id = scm.service_category_id_4
-  where (it.active is true or cs.title in ('Equipe reparo','Equipe tecnologia'))
+  where ${FIELD_SCOPE}
     and a.created >= $2::date and a.created < ($3::date + 1) and {{statusFilter}}
     and c.contract_number::text = any($1::text[])
 ) q
@@ -1160,8 +1611,9 @@ select contract_number,
   round(avg(s2a_days) filter (where s2a_days is not null)::numeric, 2) sale_to_schedule_days
 from (
   select a.id pid, c.contract_number,
-    (max(a.conclusion_date) > max(ai.responsible_final_date))
-      or (max(a.conclusion_date) is null and max(ai.responsible_final_date) < now()) late,
+    -- M12: o prazo é medido até a 1ª alocação do patrimônio (sem alocação, o encerramento)
+    (coalesce(${INST_ALLOC_SQL('a.id')}, max(a.conclusion_date)) > max(ai.responsible_final_date))
+      or (coalesce(${INST_ALLOC_SQL('a.id')}, max(a.conclusion_date)) is null and max(ai.responsible_final_date) < now()) late,
     case when max(a.conclusion_date) is not null
       then extract(epoch from (max(a.conclusion_date) - max(a.created))) / 86400.0 end sla_days,
     case when min(sds.begin_date) is not null
@@ -1172,7 +1624,8 @@ from (
   left join contract_service_tags cst on cst.id = ai.contract_service_tag_id
   left join contracts c on c.id = cst.contract_id
   left join service_desk_slots sds on sds.pre_reserved_assignment_id = a.id
-  where it.active is true and it.code like 'ATV%'
+  where it.active is true and ${INST_TYPE_SCOPE}
+    and ai.incident_status_id is distinct from ${INCIDENT_STATUS_CANCELLED}
     and a.created >= $2::date and a.created < ($3::date + 1) and {{statusFilter}}
     and c.contract_number::text = any($1::text[])
   group by a.id, c.contract_number
@@ -1184,10 +1637,7 @@ group by contract_number`,
     title: 'Coorte — agendamentos/técnicos de instalação por contrato',
     description: 'Nº de agendamentos e técnicos (instalação ATV). $1 = contract_numbers, $2 = from, $3 = to.',
     params: ['$1 = contract_numbers', '$2 = from', '$3 = to'],
-    sql: `
-select c.contract_number,
-  count(distinct sds.id) schedule_count,
-  array_remove(array_agg(distinct p2.name), null) technicians
+    sql: schedVisitsSql(`
 from assignment_incidents ai
 left join assignments a on a.id = ai.assignment_id
 left join incident_types it on it.id = ai.incident_type_id
@@ -1195,10 +1645,41 @@ left join contract_service_tags cst on cst.id = ai.contract_service_tag_id
 left join contracts c on c.id = cst.contract_id
 left join service_desk_slots sds on sds.pre_reserved_assignment_id = a.id
 left join people p2 on p2.id = sds.resource_id
-where it.active is true and it.code like 'ATV%'
+where it.active is true and ${INST_TYPE_SCOPE}
+  and ai.incident_status_id is distinct from ${INCIDENT_STATUS_CANCELLED}
   and a.created >= $2::date and a.created < ($3::date + 1) and {{statusFilter}}
   and c.contract_number::text = any($1::text[])
-group by c.contract_number`,
+`),
+  },
+  {
+    id: 'Q_COH_INST_IMPROD', engine: 'cancelados', db: 'postgres',
+    title: 'Coorte — improdutivas de instalação por contrato',
+    description: 'Visitas improdutivas por código de motivo (instalação ATV, inclusive protocolo cancelado; 1 por visita e código). $1 = contract_numbers, $2 = from, $3 = to.',
+    params: ['$1 = contract_numbers', '$2 = from', '$3 = to'],
+    sql: `
+select c.contract_number, ${IMPROD_CODE_SQL} codigo, ${IMPROD_COUNT_SQL} n
+from assignment_incidents ai
+left join assignments a on a.id = ai.assignment_id
+left join incident_types it on it.id = ai.incident_type_id
+left join contract_service_tags cst on cst.id = ai.contract_service_tag_id
+left join contracts c on c.id = cst.contract_id
+join reports r on r.assignment_id = a.id
+where it.active is true and ${INST_TYPE_SCOPE}
+  and a.created >= $2::date and a.created < ($3::date + 1) and {{statusFilter}}
+  and ${IMPROD_CODE_SQL} is not null
+  and c.contract_number::text = any($1::text[])
+group by 1, 2`,
+  },
+  {
+    id: 'Q_COH_INST_JOURNEY', engine: 'cancelados', db: 'postgres',
+    title: 'Coorte — jornada da 1ª instalação por contrato (M8/M12)',
+    description: 'Mesma regra do Q_INST_JOURNEY na janela da coorte: a 1ª instalação entra se foi aberta em [from, to]; agendamento e alocação só contam até `to` (sem vazamento). $1 = contract_numbers, $2 = from, $3 = to.',
+    params: ['$1 = contract_numbers', '$2 = from', '$3 = to'],
+    sql: installJourneySql({
+      scope: 'c.contract_number::text = any($1::text[]) and {{statusFilter}}',
+      window: 'p.aberto >= $2::date and p.aberto < ($3::date + 1)',
+      upTo: ' and {{col}} < ($3::date + 1)',
+    }),
   },
   {
     id: 'Q_COH_REL_PROT', engine: 'cancelados', db: 'postgres',

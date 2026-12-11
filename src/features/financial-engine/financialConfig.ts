@@ -136,16 +136,16 @@ export const DEFAULT_FINANCIAL_CONFIG: FinancialEngineConfig = {
     overdueBills: {
       key: 'overdueBills',
       label: 'Faturas Atrasadas',
-      description: 'Faixa da PIOR fatura paga em atraso no período. Quem atrasou 45 dias uma vez não é pagador em dia — a média diluiria justamente o episódio que importa.',
+      description: 'Faixa da PIOR fatura paga em atraso no período. Quem atrasou 45 dias uma vez não é pagador em dia — a média diluiria justamente o episódio que importa. Fatura vencida ainda em aberto não entra (só conta depois de paga); fatura renegociada conta em Renegociações.',
       mode: 'manual',
       points: 0,
       indices: LATE_RANGES.map((r) => ({ key: r.key, label: r.label, points: r.defaultPoints })),
-      query: "SELECT count(*) FROM financial_receivable_titles frt\nWHERE frt.contract_id = :contractId AND frt.title LIKE '%FAT%'\n  AND (paga após vencimento OU em aberto vencida);",
+      query: "SELECT max(frt2.client_paid_date::date - frt.expiration_date::date) AS pior_atraso_dias\nFROM financial_receivable_titles frt\nJOIN financial_receipt_titles frt2 ON frt2.financial_receivable_title_id = frt.id\nWHERE frt.contract_id = :contractId AND frt.title LIKE '%FAT%'\n  AND frt.renegotiated = 'False'\n  AND frt2.client_paid_date::date > frt.expiration_date::date;",
     },
     trustReleases: {
       key: 'trustReleases',
       label: 'Liberações por Confiança',
-      description: 'Nunca usou vale +50. Quem usou cai numa de duas escadas: eventual (meses espalhados) ou recorrente (meses consecutivos). O degrau vem dos meses distintos com desbloqueio.',
+      description: 'Nunca usou vale 0 (a planilha dá +50; os positivos estão zerados até a decisão do Financeiro e do PMO). Quem usou cai numa de duas escadas: eventual (meses espalhados) ou recorrente (meses consecutivos). O degrau vem dos meses distintos com desbloqueio.',
       mode: 'manual',
       points: 0,
       indices: escadaIndices(TRUST_NEVER_POINTS, 'Nunca usou', TRUST_EVENTUAL, TRUST_RECORRENTE),
@@ -154,7 +154,7 @@ export const DEFAULT_FINANCIAL_CONFIG: FinancialEngineConfig = {
     renegotiations: {
       key: 'renegotiations',
       label: 'Renegociações',
-      description: 'Nunca solicitou vale +50. Quem solicitou cai em eventual (meses espalhados) ou recorrente (meses consecutivos) — dois meses seguidos pesam quase o triplo de dois espalhados.',
+      description: 'Nunca solicitou vale 0 (a planilha dá +50; os positivos estão zerados até a decisão do Financeiro e do PMO). Quem solicitou cai em eventual (meses espalhados) ou recorrente (meses consecutivos) — dois meses seguidos pesam quase o triplo de dois espalhados.',
       mode: 'manual',
       points: 0,
       indices: escadaIndices(RENEG_NEVER_POINTS, 'Nunca solicitou', RENEG_EVENTUAL, RENEG_RECORRENTE),

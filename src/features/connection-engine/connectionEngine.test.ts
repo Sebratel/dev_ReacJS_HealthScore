@@ -74,3 +74,27 @@ describe('Saúde do CPE', () => {
     expect(ambos.healthScore).toBeLessThan(Math.min(soCpe.healthScore, soOnu.healthScore))
   })
 })
+
+describe('X1 — potência relativa à PON', () => {
+  it('sem comparação com a PON não pontua nem aparece', () => {
+    const s = scoreOf({})
+    expect(s.ponDeltaDb).toBeNull()
+    expect(s.indicators.find((i) => i.key === 'opticalPowerPon')).toBeUndefined()
+  })
+
+  it('cai na faixa pelos dB abaixo da mediana; acima da PON é normal', () => {
+    expect(linkKeysOf(client({ connPonDeltaDb: 1.5 })).opticalPowerPon).toBe('normal')
+    expect(linkKeysOf(client({ connPonDeltaDb: -1.9 })).opticalPowerPon).toBe('normal')
+    expect(linkKeysOf(client({ connPonDeltaDb: -3 })).opticalPowerPon).toBe('atencao')
+    expect(linkKeysOf(client({ connPonDeltaDb: -5 })).opticalPowerPon).toBe('ruim')
+    expect(linkKeysOf(client({ connPonDeltaDb: -8 })).opticalPowerPon).toBe('critica')
+  })
+
+  it('começa com 0 ponto: roda em paralelo com a régua absoluta', () => {
+    const s = scoreOf({ connPonDeltaDb: -8, connPonMedianRx: -20, connPonPeers: 10, connPonKey: 'OLT · 1/1' })
+    expect(s.healthScore).toBe(100)
+    const ind = s.indicators.find((i) => i.key === 'opticalPowerPon')
+    expect(ind?.value).toContain('-8.0 dB vs PON')
+    expect(ind?.points).toBe(0)
+  })
+})

@@ -377,6 +377,9 @@ export type CommercialIndicatorKey =
   | 'clientGender'  // Gênero do cliente
   | 'sellerGender'  // Gênero do vendedor
   | 'sellerTenure'  // Tempo de casa do vendedor (faixas)
+  | 'contractType'  // C3: cortesia (não faturado) × pagante
+  | 'saleChannel'   // C6: canal de venda (setor do vendedor no CRM)
+  | 'personType'    // C4: pessoa física × jurídica (só o tipo, nunca o documento)
 
 export interface CommercialIndicatorConfig {
   key: CommercialIndicatorKey
@@ -464,11 +467,24 @@ export interface RealClient {
   sellerAdmitted: string | null
   contractNumber: string
   contractDate: string | null
+  // Meses de exposição da janela de protocolos (item M2): de max(contrato,
+  // início da janela) até a carga. Ausente em snapshot antigo → estimado.
+  protocolExposureMonths?: number
+  // Visitas improdutivas por código de motivo (M6 / Instalação): { 'MAN.004': 2 }.
+  // Peso de cada código em src/utils/improdutive.ts.
+  improdCodes?: Record<string, number>
+  installImprodCodes?: Record<string, number>
+  // Agendamento a pedido do cliente (M7): só existe para contrato com protocolo a pedido.
+  clientReq?: { ok: number; falha: number; neutro: number; atrasosPerdoados: number; avgSlaRestante: number | null }
   plan: string
   monthlyValue: number
   // Contrato de tipo não faturado (cortesia, adequação de condomínio): tem
   // plano com preço de tabela, mas nenhuma fatura. monthlyValue vem ZERO.
   notBilled?: boolean
+  /** C6: canal de venda pelo setor do vendedor 1 no CRM — 'externo' | 'interno' | 'corporativo' | 'sem canal'. */
+  saleChannel?: string
+  /** C4: 'pf' | 'pj' — derivado do nº de dígitos do CPF/CNPJ na carga; o documento não vai ao snapshot. */
+  personType?: 'pf' | 'pj'
   paymentForm: string
   city: string
   neighborhood: string
@@ -522,11 +538,16 @@ export interface RealClient {
   connWifiDevices5g?: number | null  // … quantos no rádio de 5 GHz
   connCpeMemPct?: number | null      // memória RAM usada no CPE (%)
   connCpeTempC?: number | null       // temperatura do CPE (≠ módulo óptico)
+  // X1 — potência relativa à PON (OLT · slot/porta do Elleven). Só base ativa.
+  connPonKey?: string                // "OLT · slot/porta"
+  connPonPeers?: number | null       // vizinhos com leitura (sem o próprio)
+  connPonMedianRx?: number | null    // mediana da potência dos vizinhos (dBm)
+  connPonDeltaDb?: number | null     // cliente − mediana (negativo = pior que a PON)
   // Field Engine — protocolos de manutenção
   protocolCount: number
   scheduleCount: number
   slaLateCount: number
-  avgSlaDays: number
+  avgSlaDays: number | null          // null = nenhum protocolo encerrado (sem leitura, não pontua)
   reasons: string[]
   technicians: string[]
   // Installation Engine — protocolos de instalação (ATV)
@@ -536,6 +557,8 @@ export interface RealClient {
   installAvgSlaDays: number
   installSaleToScheduleDays: number
   installTechnicians: string[]
+  /** M8/M12: jornada da 1ª instalação do contrato (só se aberta no período). */
+  installJourney?: InstallJourney
   // Relationship Engine — protocolos de relacionamento
   relProtocolCount: number
   relRecurrenceDays: number
@@ -659,7 +682,7 @@ export interface ConnectionScoreFactor {
 export type ConnectionIndicatorKey =
   | 'equipment'
   // Qualidade do enlace — foto atual do cliente (AutoISP)
-  | 'opticalPower' | 'lanSpeed' | 'wifiGeneration' | 'onuStatusNow'
+  | 'opticalPower' | 'opticalPowerPon' | 'lanSpeed' | 'wifiGeneration' | 'onuStatusNow'
   | 'fiberDistance' | 'onuTemperature'
   // Wi-Fi dentro da casa e saúde do CPE (TR-069 / X_INT6_)
   | 'wifiRssi' | 'cpeMemory' | 'cpeTemperature'
@@ -705,6 +728,7 @@ export interface ConnectionEngineScore {
   wifiDevices: number | null
   cpeMemPct: number | null
   cpeTempC: number | null
+  ponDeltaDb: number | null    // X1: cliente − mediana da PON (dB)
   healthScore: number
   churnRisk: number
   revenueRisk: number
@@ -847,7 +871,9 @@ export interface FieldScoreFactor {
 export type FieldIndicatorKey =
   | 'protocolCount'   // Quantidade de protocolos (faixas)
   | 'reasons'         // Motivos (categorias 1-4) — dinâmico
-  | 'scheduleCount'   // Agendamentos por protocolo (faixas)
+  | 'scheduleCount'   // Agendamentos (visitas) — informativo desde o M6
+  | 'improdutive'     // Improdutivas por código (empresa −, cliente +) — M6
+  | 'clientRequest'   // Agendamento a pedido do cliente (M7)
   | 'slaOverdue'      // SLAs atrasados (faixas)
   | 'avgSla'          // Média de SLA em dias (faixas)
   | 'technician'      // Técnicos — dinâmico
@@ -875,6 +901,7 @@ export interface FieldEngineScore {
   monthlyValue: number
   protocolCount: number
   scheduleCount: number
+  improdCount: number
   slaLateCount: number
   avgSlaDays: number
   reasons: string[]
@@ -918,12 +945,34 @@ export interface InstallationScoreFactor {
   impact: 'positive' | 'negative'
 }
 
+/**
+ * Jornada da 1ª instalação do contrato (itens M8 e M12, 06/11/2026). `null` em
+ * um trecho = neutro (sem dado, em aberto ou fora da regra); o motivo vem na nota.
+ */
+export interface InstallJourney {
+  protocol: string
+  /** 'externo' | 'interno' | outro setor do vendedor em minúsculas | 'sem canal' */
+  channel: string
+  /** Protocolo aberto > 24 h depois do contrato: linha nova num contrato existente. */
+  oldContract: boolean
+  /** Venda → cadastro: envio no uMov (A1) ao cadastro, em horas úteis do BKO. */
+  saleHours: number | null
+  saleNote: string | null
+  /** Cadastro → agendamento (BKO): até a ação de agendar, em horas úteis. */
+  bkoHours: number | null
+  /** Instalação: da ação de agendar à 1ª alocação do patrimônio, em horas corridas. */
+  installHours: number | null
+  installNote: string | null
+}
+
 // Indicadores configuráveis na engine de instalação
 export type InstallationIndicatorKey =
-  | 'scheduleCount'    // Alterações de agendamento (faixas)
-  | 'avgSla'           // Média de SLA do protocolo (faixas)
-  | 'slaOverdue'       // SLAs atrasados (faixas)
-  | 'saleToSchedule'   // Média venda → agenda (faixas)
+  | 'scheduleCount'    // Alterações de agendamento — informativo desde 03/11/2026
+  | 'improdutive'      // Improdutivas por código (empresa −, cliente +)
+  | 'saleToRegister'   // M8: Venda → cadastro (uMov, horas úteis, meta 1 h)
+  | 'bkoTime'          // M8: Cadastro → agendamento (BKO, horas úteis, meta 12 h)
+  | 'deliveryTime'     // M8/M12: Agendamento → alocação (horas corridas, média fixa)
+  | 'slaOverdue'       // SLAs atrasados (faixas) — M12: prazo até a alocação
   | 'technician'       // Técnicos — dinâmico
 
 export interface InstallationIndicatorConfig {
@@ -952,6 +1001,7 @@ export interface InstallationEngineScore {
   slaLateCount: number
   avgSlaDays: number
   saleToScheduleDays: number
+  journey?: InstallJourney
   technicians: string[]
   healthScore: number
   churnRisk: number

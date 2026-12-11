@@ -116,7 +116,8 @@ export function CancelledProfile({ c }: { c: CancelledClient }) {
           <Stat label="Protocolos" value={c.installProtocols} />
           <Stat label="Agendamentos" value={c.installScheduleCount} />
           <Stat label="SLA estourado" value={c.installSlaLateCount} danger={c.installSlaLateCount > 0} />
-          <Stat label="Venda→agenda (dias)" value={c.installSaleToScheduleDays || '—'} />
+          <Stat label="BKO (h úteis)" value={c.installJourney?.bkoHours ?? '—'} />
+          <Stat label="Agend.→alocação (h)" value={c.installJourney?.installHours ?? '—'} />
         </div>
       </ProfileGroup>
 

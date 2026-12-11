@@ -41,7 +41,8 @@ export const CANCEL_RANGES: Range[] = [
   { key: '4+', label: '4+ ameaças', max: Infinity, defaultPoints: -80 },
 ]
 
-// Satisfação via SLA — atraso médio (conclusion − final_deadline) em horas. Mais atraso = pior.
+// Satisfação via SLA — atraso médio (conclusion_date − responsible_final_date) em horas.
+// No prazo conta 0; protocolo ainda aberto também conta 0 (conclusão vazia). Mais atraso = pior.
 export const SLA_SATISFACTION_RANGES: Range[] = [
   { key: '0h', label: 'No prazo', max: 0, defaultPoints: 5 },
   { key: '<=1h', label: 'Atraso ≤ 1h', max: 1, defaultPoints: 0 },
@@ -85,9 +86,9 @@ export const DEFAULT_RELATIONSHIP_CONFIG: RelationshipEngineConfig = {
     },
     slaSatisfaction: {
       key: 'slaSatisfaction', label: 'Satisfação (SLA)', dynamic: false, mode: 'manual',
-      description: 'Pontuação pelo atraso médio no atendimento (conclusion_date − final_deadline).',
+      description: 'Pontuação pelo atraso médio no atendimento, em horas: conclusão menos o prazo do responsável no protocolo (assignment_incidents.responsible_final_date). Média de todos os protocolos do contrato: o concluído no prazo conta 0, e o ainda aberto também conta 0, mesmo com o prazo vencido.',
       indices: rangeIndices(SLA_SATISFACTION_RANGES),
-      query: 'SELECT avg(conclusion_date − final_deadline) WHERE conclusion_date > final_deadline;',
+      query: 'SELECT avg(greatest(0, conclusion_date − responsible_final_date)) em horas; protocolo aberto conta 0;',
     },
   },
 }

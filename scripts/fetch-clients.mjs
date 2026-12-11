@@ -25,6 +25,13 @@ import { buildCohort } from './queries/cohort.mjs'
 // ETL e score nunca discordarem sobre onde um corte cai.
 import { lateKeyOf } from '../src/features/financial-engine/financialEngine.ts'
 import { recurrenceKeyOf } from '../src/features/financial-engine/recurrence.ts'
+import { exposureMonths } from '../src/features/field-engine/exposure.ts'
+// M8/M12: jornada da 1ª instalação (horas úteis do BKO + A1 do uMov via Data Hub)
+import { computeJourneys, umovSalesSince } from './sla/journey.mjs'
+import { applyPonRelative, PON_MIN_PEERS } from './conn/ponRelative.mjs'
+import { applyNetworkRows } from './net/networkJoin.mjs'
+import { saleChannelKey, personTypeOf } from '../src/features/commercial-engine/commercialConfig.ts'
+import { loadUmovIndex, createUmovMatcher } from './sla/umov.mjs'
 import {
   TRUST_EVENTUAL, TRUST_RECORRENTE, RENEG_EVENTUAL, RENEG_RECORRENTE,
 } from '../src/features/financial-engine/financialConfig.ts'
@@ -59,10 +66,10 @@ function distinctFromClients(clients, pick) {
 // central. {{sampleClause}} é resolvido conforme amostra/base completa.
 const {
   Q_TOTALS, Q_BY_CITY, Q_PAYFORMS, Q_SAMPLE, Q_MONTHLY_OK,
-  Q_COMM_SELLERS, Q_COMM_PLANS, Q_COMM_VALUES, Q_COMM_CITIES, Q_COMM_HOODS, Q_COMM_CGENDER, Q_COMM_SGENDER,
+  Q_COMM_CHANNEL, Q_COMM_SELLERS, Q_COMM_PLANS, Q_COMM_VALUES, Q_COMM_CITIES, Q_COMM_HOODS, Q_COMM_CGENDER, Q_COMM_SGENDER,
   Q_CONN_AGG, Q_CONN_MODELS,
-  Q_FIELD_PROT, Q_FIELD_SCHED, Q_FIELD_REASONS, Q_FIELD_REASON_LIST, Q_FIELD_TECH_LIST,
-  Q_INST_PROT, Q_INST_SCHED, Q_INST_TECH_LIST,
+  Q_FIELD_PROT, Q_FIELD_SCHED, Q_FIELD_REASONS, Q_FIELD_REASON_LIST, Q_FIELD_TECH_LIST, Q_FIELD_IMPROD, Q_FIELD_CLIENT_REQ,
+  Q_INST_PROT, Q_INST_SCHED, Q_INST_TECH_LIST, Q_INST_IMPROD, Q_INST_JOURNEY, Q_UMOV_SALES,
   Q_REL_PROT, Q_REL_DIM, Q_REL_TYPE_LIST, Q_REL_ATT_LIST,
   Q_MARIA_SPLITTER, Q_NET_INFRA, Q_NET_INFRA_CANCELLED,
   Q_INV_AGG, Q_INV_DIAS, Q_RENEG_AGG, Q_TRUST_AGG,
@@ -70,7 +77,11 @@ const {
   Q_WD_PROT,
 } = buildEffectiveQueries({ full: FULL })
 
-const pool = makePool()
+// Prazo maior para pegar conexão: inclui a espera na fila do pool enquanto as
+// ~18 queries do bloco paralelo dividem 10 conexões (ver scripts/db.mjs).
+const pool = makePool({
+  connectionTimeoutMillis: Math.max(15000, Number(process.env.DB_ELLEVEN_QUEUE_TIMEOUT_MS) || 300000),
+})
 console.log(`Conectado em ${process.env.DB_ELLEVEN_HOST}/${process.env.DB_ELLEVEN_DATABASE}. Coletando…`)
 
 try {
@@ -210,6 +221,8 @@ try {
       neighborhood: r.neighborhood?.trim() || '(s/ bairro)',
       state: r.state?.trim() || '',
       cpfCnpj: r.cpf_cnpj ?? '',
+      // C4/D7: só o tipo (PF/PJ) segue no snapshot; o cpfCnpj é removido (STRIP_FIELDS)
+      personType: personTypeOf(r.cpf_cnpj),
       phone: r.phone ?? '',
       email: r.email ?? '',
       lat: r.lat != null ? Number(r.lat) : null,
@@ -220,7 +233,7 @@ try {
       equipment: [],
       onuStatusCounts: {},
       protocolCount: 0, scheduleCount: 0, slaLateCount: 0, avgSlaDays: 0,
-      reasons: [], technicians: [],
+      reasons: [], technicians: [], improdCodes: {}, installImprodCodes: {},
       installProtocols: 0, installScheduleCount: 0, installSlaLateCount: 0,
       installAvgSlaDays: 0, installSaleToScheduleDays: 0, installTechnicians: [],
       relProtocolCount: 0, relRecurrenceDays: 0, relAvgOverageHours: 0,
@@ -241,7 +254,6 @@ try {
     if (arr) arr.push(c); else byPersonId.set(c.personId, [c])
   }
   const contractNumbers = Array.from(byContract.keys())
-  const clientIds = Array.from(byPersonId.keys())
   console.log(`Amostra: ${clients.length} contratos de ${byPersonId.size} pessoas. Buscando sinais financeiros…`)
 
   // MariaDB — massivas por splitter_code (cross-DB)
@@ -417,7 +429,28 @@ try {
     if (m) c.onuStatusCounts = { ...m }
   }
 
-  const [inv, invDias, reneg, trust, monthly, equip, fieldProt, fieldSched, fieldReasons, instProt, instSched, relProt, relDim, netInfra] = await Promise.all([
+  // Roda uma query numa conexão própria com statement_timeout maior que o do
+  // pool (2 min). Prazo em DB_ELLEVEN_M6_TIMEOUT_MS (padrão 10 min, mínimo 1 min).
+  // Em falha devolve { rows: [] } e avisa — não derruba a carga.
+  const queryWithOwnTimeout = async (sql, params, label, onFail) => {
+    const t0 = Date.now()
+    let client
+    try {
+      client = await pool.connect()
+      const ms = Number(process.env.DB_ELLEVEN_M6_TIMEOUT_MS) || 600000
+      await client.query(`set statement_timeout = ${Math.max(60000, Math.floor(ms))}`)
+      const r = await client.query(sql, params)
+      console.log(`  ${label}: ${r.rows.length} linhas em ${((Date.now() - t0) / 1000).toFixed(0)}s`)
+      return r
+    } catch (e) {
+      console.warn(`  ${label}: falhou em ${((Date.now() - t0) / 1000).toFixed(0)}s — ${e.message} (${onFail})`)
+      return { rows: [] }
+    } finally {
+      client?.release(true) // descarta a conexão: não volta ao pool com o prazo alterado
+    }
+  }
+
+  const [inv, invDias, reneg, trust, monthly, equip, fieldProt, fieldSched, fieldReasons, instProt, instSched, relProt, relDim, netInfra, fieldImprod, instImprod, fieldClientReq, instJourney, umovIndex] = await Promise.all([
     pool.query(Q_INV_AGG, [contractNumbers]),
     pool.query(Q_INV_DIAS, [contractNumbers]),
     pool.query(Q_RENEG_AGG, [contractNumbers]),
@@ -431,50 +464,87 @@ try {
     pool.query(Q_INST_SCHED, [contractNumbers]),
     pool.query(Q_REL_PROT, [contractNumbers]),
     pool.query(Q_REL_DIM, [contractNumbers]),
-    pool.query(Q_NET_INFRA, [clientIds]),
+    pool.query(Q_NET_INFRA, [contractNumbers]),
+    // M6: improdutivas (empresa + chuva). Falha aqui não derruba a carga:
+    // o indicador só fica zerado. Conexão própria com prazo maior: no pool o
+    // limite é 2 min e, com ~18 queries em paralelo e o banco lento, a de
+    // manutenção estourava (01/12/2026: "statement timeout", M6 zerado).
+    queryWithOwnTimeout(Q_FIELD_IMPROD, [contractNumbers], 'improdutivas (manutenção)', 'indicador fica zerado'),
+    queryWithOwnTimeout(Q_INST_IMPROD, [contractNumbers], 'improdutivas (instalação)', 'indicador fica zerado'),
+    // M7: agendamento a pedido do cliente. Query pesada (checklist + relatos);
+    // se falhar, a Manutenção pontua como antes do M7.
+    (async () => {
+      const t0 = Date.now()
+      // Conexão própria com prazo maior: o pool corta em 2 min, e esta query lê
+      // checklist e relatos de todos os protocolos de manutenção do período.
+      let client
+      try {
+        client = await pool.connect()
+        const ms = Number(process.env.DB_ELLEVEN_M7_TIMEOUT_MS) || 900000
+        await client.query(`set statement_timeout = ${Math.max(60000, Math.floor(ms))}`)
+        const r = await client.query(Q_FIELD_CLIENT_REQ, [contractNumbers])
+        console.log(`  pedido do cliente (M7): ${r.rows.length} contratos em ${((Date.now() - t0) / 1000).toFixed(0)}s`)
+        return r
+      } catch (e) {
+        console.warn(`  pedido do cliente (M7): falhou em ${((Date.now() - t0) / 1000).toFixed(0)}s — ${e.message} (Manutenção pontua sem o M7)`)
+        return { rows: [] }
+      } finally {
+        client?.release(true) // descarta a conexão: não volta ao pool com o prazo alterado
+      }
+    })(),
+    // M8/M12: jornada da 1ª instalação. Conexão própria (relatos + patrimônio
+    // de todas as 1ªs instalações do período); se falhar, os três trechos ficam
+    // neutros e a Instalação pontua sem eles.
+    (async () => {
+      const t0 = Date.now()
+      let client
+      try {
+        client = await pool.connect()
+        const ms = Number(process.env.DB_ELLEVEN_M8_TIMEOUT_MS) || 600000
+        await client.query(`set statement_timeout = ${Math.max(60000, Math.floor(ms))}`)
+        const r = await client.query(Q_INST_JOURNEY, [contractNumbers])
+        console.log(`  jornada da instalação (M8): ${r.rows.length} contratos em ${((Date.now() - t0) / 1000).toFixed(0)}s`)
+        return r
+      } catch (e) {
+        console.warn(`  jornada da instalação (M8): falhou em ${((Date.now() - t0) / 1000).toFixed(0)}s — ${e.message} (trechos neutros)`)
+        return { rows: [] }
+      } finally {
+        client?.release(true)
+      }
+    })(),
+    // A1 do uMov (Data Hub, token em DATAHUB_TOKEN). Sem token ou com falha: null.
+    loadUmovIndex(),
   ])
+  // Depois do bloco acima, com o pool livre: com ~20 queries em paralelo, as do
+  // fim da fila esperavam mais que o connectionTimeoutMillis (15 s) por uma
+  // conexão e falhavam (visto em 09/11/2026: canal de venda vazio na base ativa).
+  const [umovSales, commChannel] = await Promise.all([
+    // Todas as vendas desde 35 dias antes da janela (o ciclo do uMov vale 30 dias),
+    // de qualquer status: regra "um pedido gera uma venda" do SLA BKO.
+    pool.query(Q_UMOV_SALES, [umovSalesSince(FROM_DATE)]).catch((e) => {
+      console.warn(`  vendas para o uMov (M8): falhou — ${e.message} (cruzamento só com os clientes ativos)`)
+      return { rows: [] }
+    }),
+    // C6: canal de venda (setor do vendedor 1 no CRM). Falha não derruba a carga.
+    pool.query(Q_COMM_CHANNEL, [contractNumbers]).catch((e) => {
+      console.warn(`  canal de venda (C6): falhou — ${e.message} (indicador fica sem dado)`)
+      return { rows: [] }
+    }),
+  ])
+  console.log(`  vendas para o uMov (M8): ${umovSales.rows.length} · canal de venda (C6): ${commChannel.rows.length} contratos`)
 
-  // Network — infra (PG) de TODA a base × massivas (Maria) por splitter_code.
-  // A infra (site/concentrador/…) é gravada para todos os clientes (1ª linha
-  // vista por cliente); as métricas de massiva só somam quando o splitter do
-  // cliente aparece entre os afetados (massiveBySplitter).
-  const netAcc = new Map()
-  let withInfra = 0
-  for (const r of netInfra.rows) {
-    // A pessoa pode ter vários contratos: a infra vai para todos eles.
-    for (const c of byPersonId.get(String(r.client_id)) ?? []) {
-    let a = netAcc.get(c.clientId)
-    if (!a) {
-      a = { codes: new Set(), countSum: 0, offlineW: 0, overageSum: 0, overageN: 0 }
-      netAcc.set(c.clientId, a)
-      c.netSite = r.site?.trim() || ''
-      c.netConcentrator = r.concentrator?.trim() || ''
-      c.netAccessPoint = r.access_point?.trim() || ''
-      c.netSplitter = r.splitter?.trim() || ''
-      c.netSplitterCode = r.splitter_code != null ? String(r.splitter_code) : ''
-      c.netSlot = r.slot != null ? String(r.slot) : ''
-      c.netPon = r.pon != null ? String(r.pon) : ''
-      if (c.netSite) withInfra++
-    }
-    const code = r.splitter_code != null ? String(r.splitter_code) : ''
-    if (!code) continue
-    const agg = massiveBySplitter.get(code)
-    if (!agg || a.codes.has(code)) continue
-    a.codes.add(code)
-    a.countSum += agg.count
-    a.offlineW += agg.offline * agg.count
-    if (agg.overage > 0) { a.overageSum += agg.overage; a.overageN++ }
-    }
-  }
-  let withMassive = 0
-  for (const [contractNumber, a] of netAcc) {
-    const c = byContract.get(contractNumber); if (!c) continue
-    c.netMassiveCount = a.countSum
-    c.netAvgOfflineMin = a.countSum > 0 ? Math.round(a.offlineW / a.countSum) : 0
-    c.netAvgOverageMin = a.overageN > 0 ? Math.round(a.overageSum / a.overageN) : 0
-    if (a.countSum > 0) withMassive++
-  }
+  // Network — infra (PG) de TODA a base × massivas (Maria) por splitter_code,
+  // contrato a contrato (RD1, 10/12/2026: antes era por cliente e o contrato
+  // somava as massivas dos splitters de todos os contratos do cliente).
+  const { withInfra, withMassive } = applyNetworkRows(netInfra.rows, byContract, massiveBySplitter)
   console.log(`Network: ${withInfra}/${clients.length} contratos com infra · ${withMassive} em splitters afetados por massiva.`)
+
+  // X1 — potência relativa à PON: precisa da potência (AutoISP, acima) e da
+  // PON (infra do Elleven, logo acima). Só a base ativa.
+  {
+    const pr = applyPonRelative(clients)
+    console.log(`Conexão X1: ${pr.compared} contratos comparados com a PON · ${pr.pons} PONs com leitura · ${pr.fewPeers} com menos de ${PON_MIN_PEERS} vizinhos (neutros).`)
+  }
 
   for (const r of equip.rows) {
     const c = byContract.get(String(r.contract_number)); if (!c) continue
@@ -484,7 +554,28 @@ try {
     const c = byContract.get(String(r.contract_number)); if (!c) continue
     c.protocolCount = Number(r.protocol_count)
     c.slaLateCount = Number(r.sla_late_count)
-    c.avgSlaDays = r.avg_sla_days != null ? Number(r.avg_sla_days) : 0
+    // Sem protocolo encerrado (só em aberto) não há leitura de Média de SLA: null, não pontua.
+    c.avgSlaDays = r.avg_sla_days != null ? Number(r.avg_sla_days) : null
+  }
+  // M2: meses de exposição da janela de protocolos (de max(contrato, FROM_DATE) até agora).
+  const exposureEnd = new Date()
+  for (const c of byContract.values()) c.protocolExposureMonths = exposureMonths(c.contractDate, FROM_DATE, exposureEnd)
+  for (const r of fieldClientReq.rows) {
+    const c = byContract.get(String(r.contract_number)); if (!c) continue
+    c.clientReq = {
+      ok: Number(r.pedido_ok), falha: Number(r.pedido_falha), neutro: Number(r.pedido_neutro),
+      atrasosPerdoados: Number(r.atrasos_perdoados),
+      avgSlaRestante: r.avg_sla_restante != null ? Number(r.avg_sla_restante) : null,
+    }
+  }
+  // Improdutivas por código de motivo (M6 / Instalação): { 'MAN.004': 2, ... }
+  for (const r of fieldImprod.rows) {
+    const c = byContract.get(String(r.contract_number)); if (!c || !r.codigo) continue
+    c.improdCodes[r.codigo] = Number(r.n)
+  }
+  for (const r of instImprod.rows) {
+    const c = byContract.get(String(r.contract_number)); if (!c || !r.codigo) continue
+    c.installImprodCodes[r.codigo] = Number(r.n)
   }
   for (const r of fieldSched.rows) {
     const c = byContract.get(String(r.contract_number)); if (!c) continue
@@ -501,6 +592,28 @@ try {
     c.installSlaLateCount = Number(r.sla_late_count)
     c.installAvgSlaDays = r.avg_sla_days != null ? Number(r.avg_sla_days) : 0
     c.installSaleToScheduleDays = r.sale_to_schedule_days != null ? Number(r.sale_to_schedule_days) : 0
+  }
+  // C6: canal de venda. Loga os setores crus para pegar setor novo fora da lista.
+  {
+    const setores = new Map()
+    for (const r of commChannel.rows) {
+      const c = byContract.get(String(r.contract_number)); if (!c) continue
+      c.saleChannel = saleChannelKey(r.setor)
+      const k = r.setor ? String(r.setor).trim() : '(vazio)'
+      setores.set(k, (setores.get(k) ?? 0) + 1)
+    }
+    if (commChannel.rows.length) console.log(`  canal de venda (C6): ${[...setores].sort((a, b) => b[1] - a[1]).map(([s, n]) => `${s} ${n}`).join(' · ')}`)
+  }
+  // M8/M12: trechos da jornada da 1ª instalação (o CPF fica só aqui, não vai ao snapshot)
+  {
+    const journeys = computeJourneys(instJourney.rows, umovIndex ? createUmovMatcher(umovIndex) : null, umovSales.rows)
+    let n = 0, comVenda = 0
+    for (const [contrato, j] of journeys) {
+      const c = byContract.get(contrato); if (!c) continue
+      c.installJourney = j; n++
+      if (j.saleHours !== null) comVenda++
+    }
+    console.log(`  jornada da instalação (M8): ${n} clientes com 1ª instalação no período, ${comVenda} com Venda → cadastro (A1 do uMov)`)
   }
   for (const r of instSched.rows) {
     const c = byContract.get(String(r.contract_number)); if (!c) continue
@@ -603,38 +716,8 @@ try {
       const cancContracts = [...byCancContract.keys()]
       try {
         const netC = await pool.query(Q_NET_INFRA_CANCELLED, [cancContracts])
-        const acc = new Map()
-        let cWithInfra = 0
-        for (const r of netC.rows) {
-          const c = byCancContract.get(String(r.contract_number)); if (!c) continue
-          let a = acc.get(c.contractNumber)
-          if (!a) {
-            a = { codes: new Set(), countSum: 0, offlineW: 0, overageSum: 0, overageN: 0 }
-            acc.set(c.contractNumber, a)
-            c.netSite = r.site?.trim() || ''
-            c.netConcentrator = r.concentrator?.trim() || ''
-            c.netAccessPoint = r.access_point?.trim() || ''
-            c.netSplitter = r.splitter?.trim() || ''
-            c.netSplitterCode = r.splitter_code != null ? String(r.splitter_code) : ''
-            c.netSlot = r.slot != null ? String(r.slot) : ''
-            c.netPon = r.pon != null ? String(r.pon) : ''
-            if (c.netSite) cWithInfra++
-          }
-          const code = r.splitter_code != null ? String(r.splitter_code) : ''
-          if (!code) continue
-          const agg = massiveBySplitter.get(code); if (!agg) continue
-          if (a.codes.has(code)) continue
-          a.codes.add(code)
-          a.countSum += agg.count
-          a.offlineW += agg.offline * agg.count
-          if (agg.overage > 0) { a.overageSum += agg.overage; a.overageN++ }
-        }
-        for (const [contractNumber, a] of acc) {
-          const c = byCancContract.get(contractNumber); if (!c) continue
-          c.netMassiveCount = a.countSum
-          c.netAvgOfflineMin = a.countSum > 0 ? Math.round(a.offlineW / a.countSum) : 0
-          c.netAvgOverageMin = a.overageN > 0 ? Math.round(a.overageSum / a.overageN) : 0
-        }
+        // Mesma regra dos ativos (por contrato).
+        const { withInfra: cWithInfra } = applyNetworkRows(netC.rows, byCancContract, massiveBySplitter)
         console.log(`Cancelados/Rede: ${cWithInfra}/${cancelledClients.length} com infra.`)
       } catch (e) { console.warn('Cancelados/Rede: falha —', e.message) }
     }

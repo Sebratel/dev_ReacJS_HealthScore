@@ -19,6 +19,11 @@
 // Datas entram como parâmetros ($n), nunca interpoladas (à prova de injeção).
 // ─────────────────────────────────────────────────────────────────────────
 import { getEffectiveSql } from './index.mjs'
+import { NON_BILLED_CONTRACT_TYPES } from './registry.mjs'
+import { exposureMonths } from '../../src/features/field-engine/exposure.ts'
+import { computeJourneys, umovSalesSince } from '../sla/journey.mjs'
+import { saleChannelKey } from '../../src/features/commercial-engine/commercialConfig.ts'
+import { loadUmovIndex, createUmovMatcher } from '../sla/umov.mjs'
 
 // ─── Helpers de mapeamento (mesmos defaults do ETL) ────────────
 const toDate = (x) => (x ? new Date(x).toISOString().slice(0, 10) : null)
@@ -45,6 +50,10 @@ export function baseRow(r) {
     plan: r.plan_name?.trim() || 'Sem plano',
     monthlyValue: Number(r.selling_price) || 0,
     paymentForm: r.payment_form?.trim() || 'Não informado',
+    // C3: cortesia (tipo de contrato não faturado) — mesma regra do ETL, para o lift
+    notBilled: NON_BILLED_CONTRACT_TYPES.includes((r.payment_form || '').trim()) || undefined,
+    // C4/D7: só o tipo de pessoa (a query não traz o documento)
+    personType: r.person_type === 'pf' || r.person_type === 'pj' ? r.person_type : undefined,
     city: r.city?.trim() || 'Não informado',
     neighborhood: r.neighborhood?.trim() || '(s/ bairro)',
     // sinais (preenchidos abaixo)
@@ -52,7 +61,7 @@ export function baseRow(r) {
     renegotiations: 0, trustReleases: 0,
     equipment: [],
     onuStatusCounts: {},
-    protocolCount: 0, scheduleCount: 0, slaLateCount: 0, avgSlaDays: 0, reasons: [], technicians: [],
+    protocolCount: 0, scheduleCount: 0, slaLateCount: 0, avgSlaDays: 0, reasons: [], technicians: [], improdCodes: {}, installImprodCodes: {},
     installProtocols: 0, installScheduleCount: 0, installSlaLateCount: 0, installAvgSlaDays: 0,
     installSaleToScheduleDays: 0, installTechnicians: [],
     relProtocolCount: 0, relRecurrenceDays: 0, relAvgOverageHours: 0, relCancelThreats: 0,
@@ -113,7 +122,7 @@ export async function hydrateSignals(pool, byContract, { from, to, cancelled, wa
   if (!contractNumbers.length) return byContract
 
   const P = [contractNumbers, from, to]
-  const [inv, reneg, trust, equip, fprot, fsched, freasons, iprot, isched, rprot, rdim] = await Promise.all([
+  const [inv, reneg, trust, equip, fprot, fsched, freasons, iprot, isched, rprot, rdim, fimprod, iimprod, fclientreq, ijourney, umovIndex, usales, cchannel] = await Promise.all([
     safeQuery(pool, q('Q_COH_INV'), P, 'inv', warnings),
     safeQuery(pool, q('Q_COH_RENEG'), P, 'reneg', warnings),
     safeQuery(pool, q('Q_COH_TRUST'), P, 'trust', warnings),
@@ -125,6 +134,15 @@ export async function hydrateSignals(pool, byContract, { from, to, cancelled, wa
     safeQuery(pool, q('Q_COH_INST_SCHED'), P, 'instSched', warnings),
     safeQuery(pool, q('Q_COH_REL_PROT'), P, 'relProt', warnings),
     safeQuery(pool, q('Q_COH_REL_DIM'), P, 'relDim', warnings),
+    safeQuery(pool, q('Q_COH_FIELD_IMPROD'), P, 'fieldImprod', warnings),
+    safeQuery(pool, q('Q_COH_INST_IMPROD'), P, 'instImprod', warnings),
+    safeQuery(pool, q('Q_COH_FIELD_CLIENT_REQ'), P, 'fieldClientReq', warnings),
+    safeQuery(pool, q('Q_COH_INST_JOURNEY'), P, 'instJourney', warnings),
+    // A1 do uMov (Data Hub): o ciclo escolhido é sempre anterior ao cadastro, então
+    // o dado de hoje não vaza para a coorte retroativa. Sem token: Venda neutra.
+    loadUmovIndex(),
+    safeQuery(pool, q('Q_UMOV_SALES'), [umovSalesSince(from)], 'umovSales', warnings),
+    safeQuery(pool, q('Q_COMM_CHANNEL'), [contractNumbers], 'commChannel', warnings),
   ])
 
   const get = (r) => byContract.get(String(r.contract_number))
@@ -133,9 +151,31 @@ export async function hydrateSignals(pool, byContract, { from, to, cancelled, wa
   for (const r of trust) { const c = get(r); if (c) c.trustReleases = num(r.trust_releases) }
   for (const r of equip) { const c = get(r); if (c) c.equipment = arr(r.models) }
   for (const r of fprot) { const c = get(r); if (!c) continue; c.protocolCount = num(r.protocol_count); c.slaLateCount = num(r.sla_late_count); c.avgSlaDays = num(r.avg_sla_days) }
+  // M2: exposição da janela [from, to] — termina no cancelamento, se vier antes.
+  for (const c of byContract.values()) {
+    const ymd = (d) => (d instanceof Date ? d.toISOString() : String(d)).slice(0, 10)
+    const end = c.cancellationDate && c.cancellationDate < ymd(to) ? c.cancellationDate : ymd(to)
+    c.protocolExposureMonths = exposureMonths(c.contractDate, ymd(from), end)
+  }
   for (const r of fsched) { const c = get(r); if (!c) continue; c.scheduleCount = num(r.schedule_count); c.technicians = arr(r.technicians) }
+  for (const r of fimprod) { const c = get(r); if (c && r.codigo) c.improdCodes[r.codigo] = num(r.n) }
+  for (const r of fclientreq) {
+    const c = get(r); if (!c) continue
+    c.clientReq = {
+      ok: num(r.pedido_ok), falha: num(r.pedido_falha), neutro: num(r.pedido_neutro),
+      atrasosPerdoados: num(r.atrasos_perdoados),
+      avgSlaRestante: r.avg_sla_restante != null ? Number(r.avg_sla_restante) : null,
+    }
+  }
+  for (const r of iimprod) { const c = get(r); if (c && r.codigo) c.installImprodCodes[r.codigo] = num(r.n) }
   for (const r of freasons) { const c = get(r); if (c) c.reasons = arr(r.reasons) }
   for (const r of iprot) { const c = get(r); if (!c) continue; c.installProtocols = num(r.protocol_count); c.installSlaLateCount = num(r.sla_late_count); c.installAvgSlaDays = num(r.avg_sla_days); c.installSaleToScheduleDays = num(r.sale_to_schedule_days) }
+  // C6: canal de venda (setor do vendedor 1 no CRM)
+  for (const r of cchannel) { const c = get(r); if (c) c.saleChannel = saleChannelKey(r.setor) }
+  // M8/M12: trechos da jornada da 1ª instalação (aberta dentro da janela)
+  for (const [contrato, j] of computeJourneys(ijourney, umovIndex ? createUmovMatcher(umovIndex) : null, usales)) {
+    const c = byContract.get(contrato); if (c) c.installJourney = j
+  }
   for (const r of isched) { const c = get(r); if (!c) continue; c.installScheduleCount = num(r.schedule_count); c.installTechnicians = arr(r.technicians) }
   for (const r of rprot) { const c = get(r); if (!c) continue; c.relProtocolCount = num(r.protocol_count); c.relRecurrenceDays = num(r.recurrence_days); c.relAvgOverageHours = num(r.avg_overage_hours); c.relCancelThreats = num(r.cancel_threats) }
   for (const r of rdim) { const c = get(r); if (!c) continue; c.relTypes = arr(r.protocol_types); c.relAttendants = arr(r.attendant_names) }

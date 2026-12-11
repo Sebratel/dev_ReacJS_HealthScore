@@ -3,6 +3,7 @@
 // (materializada) × cancelados materializados na janela — o front só consome o
 // resultado pronto (grupos + listas dinâmicas para o "Aplicar").
 import type { EngineGroup, DynamicLists } from './suggestionEngine'
+import type { InstallJourney } from '@/types'
 import { apiFetch, ApiError } from '@/lib/apiClient'
 
 export { ApiError }
@@ -86,6 +87,7 @@ export interface CancelledClient {
   installAvgSlaDays: number
   installSaleToScheduleDays: number
   installTechnicians: string[]
+  installJourney?: InstallJourney
   relProtocolCount: number
   relRecurrenceDays: number
   relAvgOverageHours: number

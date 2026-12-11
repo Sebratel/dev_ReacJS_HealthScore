@@ -5,7 +5,7 @@ import type {
 } from '@/types'
 import {
   DEFAULT_CONNECTION_CONFIG, CONNECTION_INDICATOR_ORDER, ONU_INDICATOR_KEYS, ONU_STATUS_OF,
-  RX_POWER_RANGES, DISTANCE_RANGES, TEMPERATURE_RANGES, WIFI_RSSI_RANGES,
+  RX_POWER_RANGES, PON_DELTA_RANGES, DISTANCE_RANGES, TEMPERATURE_RANGES, WIFI_RSSI_RANGES,
   CPE_MEMORY_RANGES, CPE_TEMPERATURE_RANGES, bucketByMax, wifiGenerationOf,
 } from './connectionConfig'
 import { scoreToHealthClass } from '@/utils/health'
@@ -26,6 +26,8 @@ export const linkKeysOf = (c: RealClient): Partial<Record<ConnectionIndicatorKey
   // A potência é sempre negativa; o bucket roda sobre o módulo para a escala
   // ficar crescente (−27 dBm → 27 → faixa "ruim").
   opticalPower: c.connRxPower != null ? bucketByMax(Math.abs(c.connRxPower), RX_POWER_RANGES).key : '',
+  // X1: dB abaixo da mediana da PON; melhor que a PON conta como 0 (normal).
+  opticalPowerPon: c.connPonDeltaDb != null ? bucketByMax(Math.max(0, -c.connPonDeltaDb), PON_DELTA_RANGES).key : '',
   lanSpeed: c.connLanMbps !== undefined ? lanKeyOf(c.connLanMbps) : '',
   wifiGeneration: c.connCpeModel ? wifiGenerationOf(c.connCpeModel) : '',
   onuStatusNow: c.connOnuStatus || '',
@@ -103,6 +105,8 @@ function scoreClient(c: RealClient, config: ConnectionEngineConfig) {
 const linkDisplay = (c: RealClient, key: ConnectionIndicatorKey, matchKey: string, labelOfIndex: (k: string) => string): string => {
   switch (key) {
     case 'opticalPower': return c.connRxPower != null ? `${c.connRxPower.toFixed(2)} dBm` : 'Sem leitura'
+    case 'opticalPowerPon': return c.connPonDeltaDb == null || c.connPonMedianRx == null ? 'Sem leitura'
+      : `${c.connPonDeltaDb > 0 ? '+' : ''}${c.connPonDeltaDb.toFixed(1)} dB vs PON (mediana ${c.connPonMedianRx.toFixed(1)} dBm, ${c.connPonPeers ?? 0} vizinhos · ${c.connPonKey ?? ''})`
     case 'lanSpeed': return c.connLanMbps ? `${c.connLanMbps} Mbps` : labelOfIndex(matchKey)
     case 'wifiGeneration': return `${labelOfIndex(matchKey)}${c.connCpeModel ? ` · ${c.connCpeModel}` : ''}`
     case 'fiberDistance': return c.connFiberDistanceM != null ? `${(c.connFiberDistanceM / 1000).toFixed(2)} km` : 'Sem leitura'
@@ -163,6 +167,7 @@ export function buildEngineScores(clients: RealClient[], config: ConnectionEngin
       wifiDevices: c.connWifiDevices ?? null,
       cpeMemPct: c.connCpeMemPct ?? null,
       cpeTempC: c.connCpeTempC ?? null,
+      ponDeltaDb: c.connPonDeltaDb ?? null,
       healthScore: s.healthScore,
       churnRisk: s.churnRisk,
       revenueRisk: s.revenueRisk,
@@ -250,8 +255,9 @@ export function buildConnectionEngineData(
 
   const withLink = scores.filter((s) => s.rxPower != null).length
   const rxSum = scores.reduce((a, s) => a + (s.rxPower ?? 0), 0)
-  // Wi-Fi tem denominador PRÓPRIO: só ~20% dos CPEs reportam RSSI, então a
-  // média sobre o total da aba diria que o Wi-Fi da base é ótimo.
+  // Wi-Fi tem denominador PRÓPRIO: nem todo CPE reporta RSSI (depende do
+  // firmware), então a média é só sobre quem tem leitura — quem não reporta
+  // fica fora, em vez de entrar como zero.
   const withWifiRssi = scores.filter((s) => s.wifiRssi != null).length
   const rssiSum = scores.reduce((a, s) => a + (s.wifiRssi ?? 0), 0)
 
