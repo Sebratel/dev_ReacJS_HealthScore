@@ -191,6 +191,20 @@ services:
       DB_ELLEVEN_PASSWORD: ${DB_ELLEVEN_PASSWORD:-}
       DB_ELLEVEN_PORT: ${DB_ELLEVEN_PORT:-5432}
       DB_ELLEVEN_SSL: ${DB_ELLEVEN_SSL:-}
+      # Prazos da carga (ms). Vazios = padrão do código: fila do pool 5 min,
+      # improdutivas (M6) 10 min, pedido do cliente (M7) 15 min, jornada (M8) 10 min.
+      DB_ELLEVEN_QUEUE_TIMEOUT_MS: ${DB_ELLEVEN_QUEUE_TIMEOUT_MS:-}
+      DB_ELLEVEN_M6_TIMEOUT_MS: ${DB_ELLEVEN_M6_TIMEOUT_MS:-}
+      DB_ELLEVEN_M7_TIMEOUT_MS: ${DB_ELLEVEN_M7_TIMEOUT_MS:-}
+      DB_ELLEVEN_M8_TIMEOUT_MS: ${DB_ELLEVEN_M8_TIMEOUT_MS:-}
+      # Data Hub (uMov) — trecho Venda → cadastro da Instalação (M8). Só a
+      # carga usa. Sem token o trecho fica neutro e a carga segue normalmente.
+      # Preencha DATAHUB_TOKEN na stack; NUNCA no código nem no git.
+      DATAHUB_TOKEN: ${DATAHUB_TOKEN:-}
+      DATAHUB_URL: ${DATAHUB_URL:-}
+      # Feriados extras/removidos das horas úteis do BKO (CSV de YYYY-MM-DD).
+      FERIADOS_EXTRAS: ${FERIADOS_EXTRAS:-}
+      FERIADOS_REMOVIDOS: ${FERIADOS_REMOVIDOS:-}
       DB_MARIA_HOST: ${DB_MARIA_HOST:-}
       DB_MARIA_DATABASE: ${DB_MARIA_DATABASE:-}
       DB_MARIA_USER: ${DB_MARIA_USER:-}
