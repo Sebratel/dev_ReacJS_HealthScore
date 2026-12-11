@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { X, SlidersHorizontal, Brain, Hand, RotateCcw, Database, ChevronDown, ChevronUp, Search } from 'lucide-react'
 import { useAppStore } from '@/store/appStore'
-import { COMMERCIAL_INDICATOR_ORDER } from './commercialConfig'
+import { COMMERCIAL_INDICATOR_ORDER, cityOfHoodKey, HOOD_SEP } from './commercialConfig'
 import type { CommercialIndicatorConfig, FinancialIndicatorMode, FinancialIndicatorIndex } from '@/types'
 import { cn } from '@/utils/cn'
 
@@ -37,10 +37,18 @@ function PointsInput({ value, onChange }: { value: number; onChange: (v: number)
 function IndexList({ indicatorKey, indices }: { indicatorKey: string; indices: FinancialIndicatorIndex[] }) {
   const updateCommercialIndex = useAppStore((s) => s.updateCommercialIndex)
   const [q, setQ] = useState('')
+  // C1: no Bairro, a cidade filtra a lista (a chave é "Cidade · Bairro")
+  const byCity = indicatorKey === 'neighborhood'
+  const [city, setCity] = useState('')
+  const cities = useMemo(
+    () => (byCity ? Array.from(new Set(indices.map((i) => cityOfHoodKey(i.key)).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'pt-BR')) : []),
+    [byCity, indices],
+  )
   const filtered = useMemo(() => {
     const t = q.trim().toLowerCase()
-    return t ? indices.filter((i) => i.label.toLowerCase().includes(t)) : indices
-  }, [q, indices])
+    const base = byCity && city ? indices.filter((i) => i.key.startsWith(`${city}${HOOD_SEP}`)) : indices
+    return t ? base.filter((i) => i.label.toLowerCase().includes(t)) : base
+  }, [q, indices, byCity, city])
   const shown = filtered.slice(0, VISIBLE_CAP)
 
   if (!indices.length) {
@@ -48,6 +56,13 @@ function IndexList({ indicatorKey, indices }: { indicatorKey: string; indices: F
   }
   return (
     <div className="space-y-2">
+      {byCity && cities.length > 1 && (
+        <select value={city} onChange={(e) => setCity(e.target.value)}
+          className="w-full bg-surface border border-outline rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:border-primary/50 transition-colors">
+          <option value="">Todas as cidades ({cities.length})</option>
+          {cities.map((c) => <option key={c} value={c}>{c}</option>)}
+        </select>
+      )}
       {indices.length > 8 && (
         <div className="relative">
           <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-on-surface-variant" />

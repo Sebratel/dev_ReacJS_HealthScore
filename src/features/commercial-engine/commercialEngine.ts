@@ -6,7 +6,7 @@ import type {
 } from '@/types'
 import {
   DEFAULT_COMMERCIAL_CONFIG, COMMERCIAL_INDICATOR_ORDER,
-  contractAgeBucket, personAgeBucket, sellerTenureBucket, genderLabel,
+  contractAgeBucket, personAgeBucket, sellerTenureBucket, genderLabel, hoodKey, contractTypeKey, SALE_CHANNELS, PERSON_TYPES,
 } from './commercialConfig'
 import { scoreToHealthClass } from '@/utils/health'
 const clamp = (v: number, min = 0, max = 100) => Math.min(max, Math.max(min, Math.round(v)))
@@ -50,12 +50,15 @@ function scoreClient(c: RealClient, config: CommercialEngineConfig, keys: ScoreK
   apply('planValue', String(c.monthlyValue), 'Valor')
   apply('contractAge', keys.contractAge, 'Tempo')
   apply('city', c.city, 'Cidade')
-  apply('neighborhood', c.neighborhood, 'Bairro')
+  apply('neighborhood', hoodKey(c.city, c.neighborhood), 'Bairro')
   apply('clientAge', keys.clientAge, 'Idade cliente')
   apply('sellerAge', keys.sellerAge, 'Idade vendedor')
   apply('clientGender', c.clientGender, 'Gênero cliente')
   apply('sellerGender', c.sellerGender, 'Gênero vendedor')
   apply('sellerTenure', keys.sellerTenure, 'Tempo de casa')
+  apply('contractType', contractTypeKey(c), 'Tipo de contrato')
+  apply('saleChannel', c.saleChannel ?? '', 'Canal')
+  apply('personType', c.personType ?? '', 'Tipo de pessoa')
 
   const healthScore = clamp(v)
   const churnRisk = clamp(100 - healthScore)
@@ -102,6 +105,9 @@ export function buildEngineScores(clients: RealClient[], config: CommercialEngin
       clientGender: genderLabel(c.clientGender),
       sellerGender: genderLabel(c.sellerGender),
       sellerTenure: sellerTen ? sellerTen.label : 'n/d',
+      contractType: c.notBilled ? 'Cortesia (não faturado)' : 'Pagante',
+      saleChannel: SALE_CHANNELS.find((x) => x.key === c.saleChannel)?.label ?? 'n/d',
+      personType: PERSON_TYPES.find((x) => x.key === c.personType)?.label ?? 'n/d',
     }
     const indicators = COMMERCIAL_INDICATOR_ORDER.filter((k) => config.indicators[k]).map((key) => ({
       key, label: labelOf(key), value: realValue[key], points: s.byKey[key] ?? 0,

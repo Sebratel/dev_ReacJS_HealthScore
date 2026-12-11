@@ -6,8 +6,59 @@ import type {
 
 export const COMMERCIAL_INDICATOR_ORDER: CommercialIndicatorKey[] = [
   'seller', 'plan', 'planValue', 'contractAge', 'city', 'neighborhood',
-  'clientAge', 'sellerAge', 'clientGender', 'sellerGender', 'sellerTenure',
+  'clientAge', 'sellerAge', 'clientGender', 'sellerGender', 'sellerTenure', 'contractType', 'saleChannel', 'personType',
 ]
+
+// ─── C1 (decidido em 09/11/2026): bairro é chave CIDADE + BAIRRO ─────────
+// O nome do bairro se repete entre cidades ("Centro" existe em 13 cidades da
+// base; "São José" em 5) — com a chave só pelo nome, todas dividiam a mesma
+// nota. As fallbacks são as do ETL (cidade 'Não informado', bairro '(s/ bairro)').
+export const HOOD_SEP = ' · '
+export const hoodKey = (city: string | null | undefined, neighborhood: string | null | undefined) =>
+  `${(city || '').trim() || 'Não informado'}${HOOD_SEP}${(neighborhood || '').trim() || '(s/ bairro)'}`
+export const cityOfHoodKey = (key: string) => {
+  const i = key.indexOf(HOOD_SEP)
+  return i < 0 ? '' : key.slice(0, i)
+}
+
+// ─── C3 (decidido em 09/11/2026): cortesia × pagante ─────────────────────
+// Contrato de cortesia (tipo de contrato não faturado, ver NON_BILLED_CONTRACT_TYPES
+// no registro de queries) já entra com receita zero; aqui vira índice próprio,
+// começando em 0 — a Pontuação Sugerida (lift) mostra se ele cancela mais ou menos.
+export const contractTypeKey = (c: { notBilled?: boolean }) => (c.notBilled ? 'cortesia' : 'pagante')
+
+// ─── C6 (decidido em 09/11/2026): canal de venda ─────────────────────────
+// Fonte: setor do VENDEDOR 1 do contrato no CRM (people_crm_informations →
+// industry_sectors), a mesma do projeto SLA BKO. Quatro canais; setor vazio ou
+// fora da lista vira "sem canal" (o ETL loga os setores encontrados). Ressalva:
+// é o vendedor que está no contrato HOJE — se ele mudar depois da venda (ex.:
+// serviço acrescentado por outro vendedor), o canal muda junto.
+export const SALE_CHANNELS = [
+  { key: 'externo', label: 'Externo (Vendedor Externo)' },
+  { key: 'interno', label: 'Interno (Vendedor Interno)' },
+  { key: 'corporativo', label: 'Corporativo' },
+  { key: 'sem canal', label: 'Sem canal (vendedor sem setor)' },
+]
+// ─── C4 / D7 (decidido em 09/11/2026): pessoa física × jurídica ───────────
+// Só o TIPO entra no snapshot; o CPF/CNPJ continua fora (LGPD). Regra pelo nº
+// de dígitos do documento: até 11 = PF (CPF), 12 a 14 = PJ (CNPJ); vazio = sem dado.
+export function personTypeOf(doc: string | null | undefined): 'pf' | 'pj' | undefined {
+  const n = String(doc ?? '').replace(/\D/g, '').length
+  if (!n) return undefined
+  return n <= 11 ? 'pf' : n <= 14 ? 'pj' : undefined
+}
+export const PERSON_TYPES = [
+  { key: 'pf', label: 'Pessoa física (CPF)' },
+  { key: 'pj', label: 'Pessoa jurídica (CNPJ)' },
+]
+
+export function saleChannelKey(sector: string | null | undefined): string {
+  const t = (sector || '').trim().toLowerCase()
+  if (t === 'vendedor externo') return 'externo'
+  if (t === 'vendedor interno') return 'interno'
+  if (t === 'corporativo') return 'corporativo'
+  return 'sem canal'
+}
 
 // Mapeia o código de gênero do banco para rótulo (1 = Masculino, 2 = Feminino — ajustável)
 export const GENDER_LABELS: Record<string, string> = { '1': 'Masculino', '2': 'Feminino' }
@@ -93,8 +144,8 @@ export const DEFAULT_COMMERCIAL_CONFIG: CommercialEngineConfig = {
     },
     neighborhood: {
       key: 'neighborhood', label: 'Bairro', dynamic: true, mode: 'manual', indices: [],
-      description: 'Pontuação por bairro do cliente.',
-      query: 'SELECT ac.neighborhood, count(*) FROM authentication_contracts ac GROUP BY ac.neighborhood;',
+      description: 'Pontuação por bairro do cliente. Cada bairro vale por cidade ("Cidade · Bairro"): bairros com o mesmo nome em cidades diferentes têm nota própria.',
+      query: "SELECT ac.city || ' · ' || ac.neighborhood, count(*) FROM authentication_contracts ac GROUP BY 1;",
     },
     clientAge: {
       key: 'clientAge', label: 'Idade do Cliente', dynamic: false, mode: 'manual',
@@ -117,6 +168,27 @@ export const DEFAULT_COMMERCIAL_CONFIG: CommercialEngineConfig = {
       key: 'sellerGender', label: 'Gênero do Vendedor', dynamic: true, mode: 'manual', indices: [],
       description: 'Pontuação por gênero do vendedor.',
       query: 'SELECT p2.gender FROM people p2 WHERE p2.id = :sellerId;',
+    },
+    contractType: {
+      key: 'contractType', label: 'Tipo de Contrato (cortesia × pagante)', dynamic: false, mode: 'manual',
+      description: 'Contrato não faturado (tipos Sebratel - Cortesia e Sebratel - Contrato de Adequação de Condomínio, receita zero) × pagante. Começa em 0; ajuste pela Pontuação Sugerida.',
+      indices: [
+        { key: 'cortesia', label: 'Cortesia (não faturado)', points: 0 },
+        { key: 'pagante', label: 'Pagante', points: 0 },
+      ],
+      query: "SELECT ct.title FROM contracts c JOIN contract_types ct ON ct.id = c.contract_type_id; -- cortesia = tipos de NON_BILLED_CONTRACT_TYPES",
+    },
+    saleChannel: {
+      key: 'saleChannel', label: 'Canal de Venda', dynamic: false, mode: 'manual',
+      description: 'Canal pelo setor do vendedor do contrato no CRM: externo, interno, corporativo ou sem canal (vendedor sem setor). É o vendedor que está no contrato hoje. Começa em 0; ajuste pela Pontuação Sugerida.',
+      indices: SALE_CHANNELS.map((c) => ({ key: c.key, label: c.label, points: 0 })),
+      query: 'SELECT isc.title FROM contracts c JOIN people_crm_informations pci ON pci.person_id = c.seller_1_id JOIN industry_sectors isc ON isc.id = pci.industry_sector_id; -- Q_COMM_CHANNEL',
+    },
+    personType: {
+      key: 'personType', label: 'Tipo de Pessoa (PF × PJ)', dynamic: false, mode: 'manual',
+      description: 'Pessoa física (CPF) × jurídica (CNPJ), pelo documento do titular. Só o tipo é guardado; o número do documento não entra no Health Score. Começa em 0; ajuste pela Pontuação Sugerida.',
+      indices: PERSON_TYPES.map((t) => ({ key: t.key, label: t.label, points: 0 })),
+      query: "SELECT CASE WHEN length(regexp_replace(p.tx_id, '\\D', '', 'g')) > 11 THEN 'pj' ELSE 'pf' END FROM people p WHERE p.id = :clientId;",
     },
     sellerTenure: {
       key: 'sellerTenure', label: 'Tempo de Casa do Vendedor', dynamic: false, mode: 'manual',
