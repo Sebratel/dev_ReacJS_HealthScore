@@ -26,7 +26,11 @@ const ENGINES = {
   // péssimo mas sem equipamento cadastrado ficava de fora da engine inteira.
   connection:   { base: (c) => c.equipment.length > 0 || Object.values(c.onuStatusCounts || {}).some((n) => n > 0) || c.connRxPower != null || c.connLanMbps != null || !!c.connCpeModel || c.connWifiRssi != null, build: buildConnectionEngineData },
   network:      { base: (c) => c.netMassiveCount > 0 || !!c.netSite, build: buildNetworkEngineData },
-  field:        { base: (c) => c.protocolCount > 0, build: buildFieldEngineData },
+  // Manutenção: entra quem tem protocolo no escopo OU improdutiva registrada.
+  // A improdutiva de protocolo cancelado conta (M6, PMO P13), mas o protocolo
+  // cancelado não entra na contagem (M10); sem a segunda condição, o contrato
+  // cuja única visita foi essa ficava fora do módulo e a improdutiva sumia.
+  field:        { base: (c) => c.protocolCount > 0 || Object.keys(c.improdCodes || {}).length > 0, build: buildFieldEngineData },
   installation: { base: (c) => c.installProtocols > 0, build: buildInstallationEngineData },
   relationship: { base: (c) => c.relProtocolCount > 0, build: buildRelationshipEngineData },
 }
