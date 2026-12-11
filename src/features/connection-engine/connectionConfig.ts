@@ -26,7 +26,7 @@ export const ONU_STATUS_OF: Record<OnuIndicatorKey, string> = {
 // Indicadores de QUALIDADE DO ENLACE — a foto atual do cliente, não o histórico
 // de quedas. Vêm das queries Q_AUTOISP_ONU_HEALTH / _ONU_LAN / _CPE.
 export const LINK_INDICATOR_KEYS: ConnectionIndicatorKey[] = [
-  'opticalPower', 'lanSpeed', 'wifiGeneration', 'wifiRssi', 'onuStatusNow',
+  'opticalPower', 'opticalPowerPon', 'lanSpeed', 'wifiGeneration', 'wifiRssi', 'onuStatusNow',
   'fiberDistance', 'onuTemperature', 'cpeMemory', 'cpeTemperature',
 ]
 
@@ -52,6 +52,20 @@ export const RX_POWER_RANGES: ConnRange[] = [
   { key: 'ruim', label: 'Ruim (−26 a −28 dBm)', max: 28, defaultPoints: -15 },
   { key: 'critica', label: 'Crítica (−28 a −30 dBm)', max: 30, defaultPoints: -25 },
   { key: 'limite', label: 'No limite (< −30 dBm)', max: Infinity, defaultPoints: -40 },
+]
+
+// X1 — potência relativa à PON. O valor pontuado é quantos dB o cliente recebe
+// A MENOS que a mediana dos vizinhos da mesma PON (OLT · slot/porta); quem está
+// igual ou melhor que a PON fica em 0 e cai em "normal". Separa o defeito do
+// cliente (conector sujo, emenda, curvatura) da PON longa ou carregada, que a
+// régua absoluta pune igual. Mínimo de 4 vizinhos com leitura; abaixo disso,
+// sem leitura (neutro). Pontos zerados: roda em paralelo com a régua absoluta
+// até o PMO decidir (X1, 23/11/2026).
+export const PON_DELTA_RANGES: ConnRange[] = [
+  { key: 'normal', label: 'Normal (até 2 dB abaixo da PON)', max: 2, defaultPoints: 0 },
+  { key: 'atencao', label: 'Atenção (2 a 4 dB abaixo)', max: 4, defaultPoints: 0 },
+  { key: 'ruim', label: 'Ruim (4 a 6 dB abaixo)', max: 6, defaultPoints: 0 },
+  { key: 'critica', label: 'Crítica (mais de 6 dB abaixo)', max: Infinity, defaultPoints: 0 },
 ]
 
 // Distância da fibra até a OLT, em metros. Não é defeito por si — entra porque
@@ -213,6 +227,8 @@ const Q_CPE = 'SELECT cs.contract_id, ac.router_model_name, ac.firmware_version\
 
 const Q_WIFI = "-- banco AutoISP (TR-069). RSSI por dispositivo associado ao Wi-Fi:\n-- ...WLANConfiguration.<radio>.AssociatedDevice.<n>.X_INT6_RSSI\n-- (radio 1 = 2.4 GHz, 5 = 5 GHz). O filtro por last_inform e' o que segura o\n-- custo: e' coluna normal, avaliada ANTES de abrir o jsonb de 1,7 GB.\nSELECT cs.contract_id,\n  percentile_cont(0.5) WITHIN GROUP (ORDER BY rssi) rssi_mediano,\n  min(rssi) pior_rssi, count(*) devices_wifi,\n  d->>'InternetGatewayDevice.DeviceInfo.X_INT6_MEMUSED_PERCENT' cpe_mem_pct,\n  d->>'InternetGatewayDevice.DeviceInfo.X_INT6_TEMPERATURE' cpe_temp_c\nFROM acs_device_statuses ads, LATERAL jsonb_each_text(ads.last_analytics_data_translated) e\nJOIN acs_clients ac ON ac.device_id = ads.device_id\nJOIN gpon_clients gc ON gc.id = ac.gpon_client_id\nJOIN contracted_services cs ON cs.id = gc.contracted_service_id\nWHERE ads.last_inform >= now() - interval '48 hours'\n  AND e.key LIKE '%.AssociatedDevice.%.X_INT6_RSSI'\nGROUP BY cs.contract_id;"
 
+const Q_PON_RELATIVE = '-- Calculado na carga (scripts/conn/ponRelative.mjs), sem query própria:\n-- potência de Q_AUTOISP_ONU_HEALTH (AutoISP) + PON de Q_NET_INFRA (Elleven:\n-- authentication_contracts.slot_olt / port_olt + concentrador).\n-- Referência = mediana dos vizinhos da mesma OLT · slot/porta, sem o próprio\n-- cliente, com no mínimo 4 vizinhos com leitura.'
+
 // Configuração padrão. Os índices de "Equipamento" são preenchidos dinamicamente
 // em runtime a partir dos modelos reais alocados (store.syncConnectionLists).
 // Pontuação padrão 0 — você define a nota de cada modelo no modal.
@@ -232,14 +248,17 @@ export const DEFAULT_CONNECTION_CONFIG: ConnectionEngineConfig = {
     opticalPower: rangeIndicator('opticalPower', 'Potência óptica (atenuação)',
       'Sinal óptico que chega na ONU do cliente, em dBm. É a medida direta da atenuação do enlace: quanto mais negativo, mais fraco o sinal e maior a chance de lentidão e queda intermitente.',
       RX_POWER_RANGES, Q_HEALTH),
+    opticalPowerPon: rangeIndicator('opticalPowerPon', 'Potência relativa à PON',
+      'Quantos dB o cliente recebe a menos que os vizinhos da mesma PON (OLT · slot/porta), pela mediana deles. Diferente da potência absoluta: se a PON inteira está fraca, o cliente não é punido; se só ele está abaixo, o problema é da casa ou da derivação dele. Precisa de pelo menos 4 vizinhos com leitura. Só base ativa (o AutoISP não guarda a potência do cancelado). Começa com 0 ponto, em paralelo com a régua absoluta.',
+      PON_DELTA_RANGES, Q_PON_RELATIVE),
     lanSpeed: catIndicator('lanSpeed', 'Velocidade da porta LAN',
       'Maior velocidade negociada entre as portas ethernet ativas da ONU. Cliente de plano alto ligado numa porta de 100 Mbps nunca alcança a velocidade contratada — e costuma culpar o provedor.',
       LAN_SPEED_INDICES, Q_LAN),
     wifiGeneration: catIndicator('wifiGeneration', 'Geração do Wi-Fi (ac/ax)',
-      'Padrão de Wi-Fi que o equipamento do cliente suporta, derivado do modelo reportado por TR-069. Wi-Fi 4 (n) num plano de centenas de megas é gargalo garantido dentro da casa.',
+      'Padrão de Wi-Fi da ONU do cliente (o equipamento gerenciado por TR-069), derivado do modelo reportado. Wi-Fi 4 (n) num plano de centenas de megas é gargalo garantido dentro da casa.',
       WIFI_GEN_INDICES, Q_CPE),
     wifiRssi: rangeIndicator('wifiRssi', 'Sinal do Wi-Fi na casa (RSSI)',
-      'Força do sinal que os aparelhos do cliente recebem do roteador, em dBm — o Wi-Fi de dentro da casa, não o enlace de fibra. Pontua a MEDIANA dos dispositivos: o pior aparelho sozinho só diria quantos aparelhos a casa tem. Só ~20% dos CPEs reportam (depende do firmware); quem não reporta não pontua.',
+      'Força do sinal que os aparelhos do cliente recebem do roteador, em dBm — o Wi-Fi de dentro da casa, não o enlace de fibra. Pontua a MEDIANA dos dispositivos: o pior aparelho sozinho só diria quantos aparelhos a casa tem. Vale a leitura das últimas 48 h; quem não reporta (depende do firmware) não pontua.',
       WIFI_RSSI_RANGES, Q_WIFI),
     cpeMemory: rangeIndicator('cpeMemory', 'Memória do roteador (CPE)',
       'Percentual de memória RAM em uso no roteador do cliente. É o mesmo sinal que a Int6 usa para abrir o chamado "MEMORIA RAM ALTA - ONT/ROTEADOR": roteador sem memória trava e derruba a navegação mesmo com o sinal óptico perfeito.',
