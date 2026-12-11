@@ -16,7 +16,8 @@ import { differenceInMonths, differenceInYears } from 'date-fns'
 import type { RealClient } from '@/types'
 import {
   CONTRACT_AGE_RANGES, PERSON_AGE_RANGES, SELLER_TENURE_RANGES,
-  contractAgeBucket, personAgeBucket, sellerTenureBucket, genderLabel,
+  contractAgeBucket, personAgeBucket, sellerTenureBucket, genderLabel, hoodKey, contractTypeKey,
+  DEFAULT_COMMERCIAL_CONFIG, SALE_CHANNELS, PERSON_TYPES,
 } from '@/features/commercial-engine/commercialConfig'
 import { formatCurrency } from '@/utils/cn'
 import {
@@ -30,12 +31,16 @@ import {
 // um deles fosse ajustado.
 import { linkKeysOf } from '@/features/connection-engine/connectionEngine'
 import {
-  PROTOCOL_RANGES as FIELD_PROTOCOL_RANGES, SCHEDULE_RANGES as FIELD_SCHEDULE_RANGES,
+  PROTOCOL_RANGES as FIELD_PROTOCOL_RANGES,
   SLA_OVERDUE_RANGES as FIELD_SLA_OVERDUE_RANGES, AVG_SLA_RANGES as FIELD_AVG_SLA_RANGES,
 } from '@/features/field-engine/fieldConfig'
+import { clientProtocolRate } from '@/features/field-engine/exposure'
+import { improdIndices } from '@/utils/improdutive'
+import { effectiveSlaLate, effectiveAvgSla, CLIENT_REQ_INDICES } from '@/features/field-engine/clientRequest'
 import {
-  SCHEDULE_RANGES as INSTALL_SCHEDULE_RANGES, AVG_SLA_RANGES as INSTALL_AVG_SLA_RANGES,
-  SLA_OVERDUE_RANGES as INSTALL_SLA_OVERDUE_RANGES, SALE_TO_SCHEDULE_RANGES,
+  SCHEDULE_RANGES as INSTALL_SCHEDULE_RANGES,
+  SLA_OVERDUE_RANGES as INSTALL_SLA_OVERDUE_RANGES,
+  SALE_TO_REGISTER_RANGES, BKO_TIME_RANGES, DELIVERY_TIME_RANGES,
 } from '@/features/installation-engine/installationConfig'
 import {
   PROTOCOL_RANGES as REL_PROTOCOL_RANGES, RECURRENCE_RANGES, CANCEL_RANGES,
@@ -145,7 +150,7 @@ const ALL = () => true
 const bk = (v: number, rs: any[]) => bucketByMax(v, rs).key
 
 // ─── Registro completo dos indicadores (espelha as 7 engines) ──
-const DESCRIPTORS: Descriptor[] = [
+export const DESCRIPTORS: Descriptor[] = [
   // ── Financeiro ──
   {
     engineKey: 'financial', engineLabel: 'Financeiro', indicatorKey: 'overdueBills',
@@ -225,7 +230,7 @@ const DESCRIPTORS: Descriptor[] = [
     engineKey: 'commercial', engineLabel: 'Comercial', indicatorKey: 'neighborhood',
     indicatorLabel: 'Bairro', description: 'Bairro do cliente.',
     presence: false, multi: false, relevant: (c) => !!c.neighborhood,
-    classify: (c) => (c.neighborhood ? [c.neighborhood] : []), indicesOf: (l) => l.neighborhoods,
+    classify: (c) => (c.neighborhood ? [hoodKey(c.city, c.neighborhood)] : []), indicesOf: (l) => l.neighborhoods,
   },
   {
     engineKey: 'commercial', engineLabel: 'Comercial', indicatorKey: 'clientAge',
@@ -259,6 +264,27 @@ const DESCRIPTORS: Descriptor[] = [
     presence: false, multi: false, relevant: (c) => monthsSince(c.sellerAdmitted) >= 0,
     classify: (c) => [sellerTenureBucket(monthsSince(c.sellerAdmitted)).key],
     indicesOf: () => rangeIndices(SELLER_TENURE_RANGES),
+  },
+  {
+    engineKey: 'commercial', engineLabel: 'Comercial', indicatorKey: 'contractType',
+    indicatorLabel: 'Tipo de Contrato', description: 'Cortesia (não faturado) × pagante (C3).',
+    presence: false, multi: false, relevant: () => true,
+    classify: (c) => [contractTypeKey(c)],
+    indicesOf: () => DEFAULT_COMMERCIAL_CONFIG.indicators.contractType.indices.map((i) => ({ key: i.key, label: i.label })),
+  },
+  {
+    engineKey: 'commercial', engineLabel: 'Comercial', indicatorKey: 'saleChannel',
+    indicatorLabel: 'Canal de Venda', description: 'Setor do vendedor no CRM: externo, interno, corporativo ou sem canal (C6).',
+    presence: false, multi: false, relevant: (c) => !!c.saleChannel,
+    classify: (c) => (c.saleChannel ? [c.saleChannel] : []),
+    indicesOf: () => SALE_CHANNELS.map((x) => ({ key: x.key, label: x.label })),
+  },
+  {
+    engineKey: 'commercial', engineLabel: 'Comercial', indicatorKey: 'personType',
+    indicatorLabel: 'Tipo de Pessoa', description: 'Pessoa física × jurídica (C4).',
+    presence: false, multi: false, relevant: (c) => !!c.personType,
+    classify: (c) => (c.personType ? [c.personType] : []),
+    indicesOf: () => PERSON_TYPES.map((x) => ({ key: x.key, label: x.label })),
   },
 
   // ── Conexão ──
@@ -365,9 +391,9 @@ const DESCRIPTORS: Descriptor[] = [
   // ── Campo (manutenção) ──
   {
     engineKey: 'field', engineLabel: 'Manutenção', indicatorKey: 'protocolCount',
-    indicatorLabel: 'Quantidade de Protocolos', description: 'Faixa de protocolos de manutenção.',
+    indicatorLabel: 'Protocolos por mês', description: 'Faixa de protocolos de manutenção por mês de exposição (M2).',
     presence: false, multi: false, relevant: (c) => c.protocolCount > 0,
-    classify: (c) => [bk(c.protocolCount, FIELD_PROTOCOL_RANGES)], indicesOf: () => rangeIndices(FIELD_PROTOCOL_RANGES),
+    classify: (c) => [bk(clientProtocolRate(c), FIELD_PROTOCOL_RANGES)], indicesOf: () => rangeIndices(FIELD_PROTOCOL_RANGES),
   },
   {
     engineKey: 'field', engineLabel: 'Manutenção', indicatorKey: 'reasons',
@@ -376,22 +402,29 @@ const DESCRIPTORS: Descriptor[] = [
     classify: (c) => c.reasons, indicesOf: (l) => l.reasons,
   },
   {
-    engineKey: 'field', engineLabel: 'Manutenção', indicatorKey: 'scheduleCount',
-    indicatorLabel: 'Agendamentos', description: 'Tentativas de agendamento.',
-    presence: false, multi: false, relevant: (c) => c.protocolCount > 0,
-    classify: (c) => [bk(c.scheduleCount, FIELD_SCHEDULE_RANGES)], indicesOf: () => rangeIndices(FIELD_SCHEDULE_RANGES),
+    engineKey: 'field', engineLabel: 'Manutenção', indicatorKey: 'improdutive',
+    indicatorLabel: 'Improdutivas', description: 'Visita improdutiva por código de motivo (empresa −, cliente +).',
+    presence: false, multi: true, relevant: (c) => c.protocolCount > 0,
+    classify: (c) => Object.keys(c.improdCodes ?? {}), indicesOf: () => improdIndices(),
+  },
+  {
+    engineKey: 'field', engineLabel: 'Manutenção', indicatorKey: 'clientRequest',
+    indicatorLabel: 'Agendamento a pedido do cliente', description: 'Pedido do cliente atendido no dia × não atendido (M7).',
+    presence: false, multi: true, relevant: (c) => c.protocolCount > 0,
+    classify: (c) => [...(c.clientReq?.ok ? ['atendido'] : []), ...(c.clientReq?.falha ? ['falha'] : [])],
+    indicesOf: () => CLIENT_REQ_INDICES.map((i) => ({ ...i })),
   },
   {
     engineKey: 'field', engineLabel: 'Manutenção', indicatorKey: 'slaOverdue',
     indicatorLabel: 'SLAs Atrasados', description: 'Protocolos fora do prazo.',
     presence: false, multi: false, relevant: (c) => c.protocolCount > 0,
-    classify: (c) => [bk(c.slaLateCount, FIELD_SLA_OVERDUE_RANGES)], indicesOf: () => rangeIndices(FIELD_SLA_OVERDUE_RANGES),
+    classify: (c) => [bk(effectiveSlaLate(c), FIELD_SLA_OVERDUE_RANGES)], indicesOf: () => rangeIndices(FIELD_SLA_OVERDUE_RANGES),
   },
   {
     engineKey: 'field', engineLabel: 'Manutenção', indicatorKey: 'avgSla',
     indicatorLabel: 'Média de SLA', description: 'Tempo médio de conclusão (dias).',
     presence: false, multi: false, relevant: (c) => c.protocolCount > 0,
-    classify: (c) => [bk(c.avgSlaDays, FIELD_AVG_SLA_RANGES)], indicesOf: () => rangeIndices(FIELD_AVG_SLA_RANGES),
+    classify: (c) => { const a = effectiveAvgSla(c); return a === null ? [] : [bk(a, FIELD_AVG_SLA_RANGES)] }, indicesOf: () => rangeIndices(FIELD_AVG_SLA_RANGES),
   },
   {
     engineKey: 'field', engineLabel: 'Manutenção', indicatorKey: 'technician',
@@ -402,28 +435,39 @@ const DESCRIPTORS: Descriptor[] = [
 
   // ── Instalação ──
   {
-    engineKey: 'installation', engineLabel: 'Instalação', indicatorKey: 'scheduleCount',
-    indicatorLabel: 'Alterações de Agendamento', description: 'Tentativas de agendamento da instalação.',
-    presence: false, multi: false, relevant: (c) => c.installProtocols > 0,
-    classify: (c) => [bk(c.installScheduleCount, INSTALL_SCHEDULE_RANGES)], indicesOf: () => rangeIndices(INSTALL_SCHEDULE_RANGES),
+    engineKey: 'installation', engineLabel: 'Instalação', indicatorKey: 'improdutive',
+    indicatorLabel: 'Improdutivas', description: 'Visita improdutiva da instalação por código de motivo (empresa −, cliente +).',
+    presence: false, multi: true, relevant: (c) => c.installProtocols > 0,
+    classify: (c) => Object.keys(c.installImprodCodes ?? {}), indicesOf: () => improdIndices(),
+  },
+  // M8/M12: trechos da jornada da 1ª instalação; trecho sem valor fica fora da
+  // conta (é neutro na engine também).
+  {
+    engineKey: 'installation', engineLabel: 'Instalação', indicatorKey: 'saleToRegister',
+    indicatorLabel: 'Venda → Cadastro (uMov)', description: 'Do envio no uMov ao cadastro do contrato (horas úteis, meta 1 h). Só venda externa com A1.',
+    presence: false, multi: false, relevant: (c) => c.installJourney?.saleHours != null,
+    classify: (c) => (c.installJourney?.saleHours != null ? [bk(c.installJourney.saleHours, SALE_TO_REGISTER_RANGES)] : []),
+    indicesOf: () => rangeIndices(SALE_TO_REGISTER_RANGES),
   },
   {
-    engineKey: 'installation', engineLabel: 'Instalação', indicatorKey: 'avgSla',
-    indicatorLabel: 'Média de SLA', description: 'Tempo médio de conclusão do protocolo de instalação.',
-    presence: false, multi: false, relevant: (c) => c.installProtocols > 0,
-    classify: (c) => [bk(c.installAvgSlaDays, INSTALL_AVG_SLA_RANGES)], indicesOf: () => rangeIndices(INSTALL_AVG_SLA_RANGES),
+    engineKey: 'installation', engineLabel: 'Instalação', indicatorKey: 'bkoTime',
+    indicatorLabel: 'Cadastro → Agendamento (BKO)', description: 'Do cadastro do contrato à ação de agendar (horas úteis, meta 12 h).',
+    presence: false, multi: false, relevant: (c) => c.installJourney?.bkoHours != null,
+    classify: (c) => (c.installJourney?.bkoHours != null ? [bk(c.installJourney.bkoHours, BKO_TIME_RANGES)] : []),
+    indicesOf: () => rangeIndices(BKO_TIME_RANGES),
+  },
+  {
+    engineKey: 'installation', engineLabel: 'Instalação', indicatorKey: 'deliveryTime',
+    indicatorLabel: 'Agendamento → Instalação (alocação)', description: 'Da ação de agendar à 1ª alocação do patrimônio (horas corridas, média fixa de 44 h).',
+    presence: false, multi: false, relevant: (c) => c.installJourney?.installHours != null,
+    classify: (c) => (c.installJourney?.installHours != null ? [bk(c.installJourney.installHours, DELIVERY_TIME_RANGES)] : []),
+    indicesOf: () => rangeIndices(DELIVERY_TIME_RANGES),
   },
   {
     engineKey: 'installation', engineLabel: 'Instalação', indicatorKey: 'slaOverdue',
     indicatorLabel: 'SLAs Atrasados', description: 'Protocolos de instalação fora do prazo.',
     presence: false, multi: false, relevant: (c) => c.installProtocols > 0,
     classify: (c) => [bk(c.installSlaLateCount, INSTALL_SLA_OVERDUE_RANGES)], indicesOf: () => rangeIndices(INSTALL_SLA_OVERDUE_RANGES),
-  },
-  {
-    engineKey: 'installation', engineLabel: 'Instalação', indicatorKey: 'saleToSchedule',
-    indicatorLabel: 'Venda → Agenda', description: 'Tempo médio entre a venda e o agendamento da instalação.',
-    presence: false, multi: false, relevant: (c) => c.installProtocols > 0,
-    classify: (c) => [bk(c.installSaleToScheduleDays, SALE_TO_SCHEDULE_RANGES)], indicesOf: () => rangeIndices(SALE_TO_SCHEDULE_RANGES),
   },
   {
     engineKey: 'installation', engineLabel: 'Instalação', indicatorKey: 'technician',
@@ -624,7 +668,7 @@ export function deriveLists(clients: RealClient[]): DynamicLists {
     plans: distinctStr(clients.map((c) => c.plan)),
     planValues,
     cities: distinctStr(clients.map((c) => c.city)),
-    neighborhoods: distinctStr(clients.map((c) => c.neighborhood)),
+    neighborhoods: distinctStr(clients.filter((c) => c.neighborhood).map((c) => hoodKey(c.city, c.neighborhood))),
     clientGenders: genders(clients.map((c) => c.clientGender)),
     sellerGenders: genders(clients.map((c) => c.sellerGender)),
     models: distinctStr(flat((c) => c.equipment)),
