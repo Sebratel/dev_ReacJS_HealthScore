@@ -33,7 +33,8 @@ function loadOriginalSql(argv2) {
     .replace(/import \{ makePool \} from '\.\/db\.mjs'\n?/, '')
     .replace(/import \{ makeMariaPool \} from '\.\/db-maria\.mjs'\n?/, '')
     .replace(/import \{ makeAutoIspPool \} from '\.\/db-autoisp\.mjs'\n?/, '')
-    .replace(/const pool = makePool\(\)/, 'const pool = null')
+    // makePool() ou makePool({ … }) — a carga passa o prazo de fila do pool.
+    .replace(/const pool = makePool\((\{[\s\S]*?\n\})?\)/, 'const pool = null')
     // Imports do front (.ts, via tsx) só são usados no CORPO do ETL, que é
     // cortado em `try {`. O módulo extraído roda sob node puro num tmpdir, onde
     // nem o caminho nem o .ts resolvem — então saem fora.
