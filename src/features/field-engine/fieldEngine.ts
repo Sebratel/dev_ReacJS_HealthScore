@@ -5,9 +5,12 @@ import type {
 } from '@/types'
 import {
   DEFAULT_FIELD_CONFIG, FIELD_INDICATOR_ORDER, bucketByMax,
-  PROTOCOL_RANGES, SCHEDULE_RANGES, SLA_OVERDUE_RANGES, AVG_SLA_RANGES,
+  PROTOCOL_RANGES, SLA_OVERDUE_RANGES, AVG_SLA_RANGES,
 } from './fieldConfig'
 import { scoreToHealthClass } from '@/utils/health'
+import { clientProtocolRate, clientExposureMonths, fmtRate } from './exposure'
+import { scoreImprodutives, fmtImprodCodes, totalImprod } from '@/utils/improdutive'
+import { effectiveSlaLate, effectiveAvgSla, scoreClientRequest, fmtClientRequest } from './clientRequest'
 const clamp = (v: number, min = 0, max = 100) => Math.min(max, Math.max(min, Math.round(v)))
 
 // ─── Score por cliente — 100% real + config ────────────────────
@@ -42,10 +45,37 @@ function scoreClient(c: RealClient, config: FieldEngineConfig) {
     }
   }
 
-  range('protocolCount', bucketByMax(c.protocolCount, PROTOCOL_RANGES).key, 'Protocolos')
-  range('scheduleCount', bucketByMax(c.scheduleCount, SCHEDULE_RANGES).key, 'Agendamentos')
-  range('slaOverdue', bucketByMax(c.slaLateCount, SLA_OVERDUE_RANGES).key, 'SLA atrasado')
-  range('avgSla', bucketByMax(c.avgSlaDays, AVG_SLA_RANGES).key, 'Média SLA')
+  // M2: faixa pela taxa mensal (protocolos ÷ meses de exposição), não pela contagem.
+  range('protocolCount', bucketByMax(clientProtocolRate(c), PROTOCOL_RANGES).key, 'Protocolos')
+  // M6: Agendamentos fica só informativo (não pontua); a remarcação é medida
+  // pelas improdutivas por falha da empresa ou chuva.
+  {
+    const indicator = ind.improdutive
+    if (indicator && indicator.mode === 'manual') {
+      const imp = scoreImprodutives(c.improdCodes, indicator.indices)
+      for (const f of imp.factors) factors.push({ ...f, impact: f.points >= 0 ? 'positive' : 'negative' })
+      if (imp.total) { byKey.improdutive = imp.total; v += imp.total }
+    }
+  }
+  // M7: atraso de protocolo a pedido do cliente atendido no dia (ou remarcado
+  // pelo cliente) não conta, e esses protocolos saem da Média de SLA.
+  // Sem protocolo no escopo, SLA e Média de SLA ficam sem leitura e não pontuam.
+  // Sem isso, o contrato cuja única visita foi improdutiva num protocolo
+  // cancelado (M10) ganhava +5 de "nenhum atraso" e +5 de "média até 1 dia",
+  // e a improdutiva da empresa (−10) se anulava.
+  if (c.protocolCount > 0) {
+    range('slaOverdue', bucketByMax(effectiveSlaLate(c), SLA_OVERDUE_RANGES).key, 'SLA atrasado')
+    const avg = effectiveAvgSla(c)
+    if (avg !== null) range('avgSla', bucketByMax(avg, AVG_SLA_RANGES).key, 'Média SLA')
+  }
+  {
+    const indicator = ind.clientRequest
+    if (indicator && indicator.mode === 'manual') {
+      const cr = scoreClientRequest(c.clientReq, indicator.indices)
+      for (const f of cr.factors) factors.push({ ...f, impact: f.points >= 0 ? 'positive' : 'negative' })
+      if (cr.total) { byKey.clientRequest = cr.total; v += cr.total }
+    }
+  }
   multi('reasons', c.reasons, 'Motivo')
   multi('technician', c.technicians, 'Técnico')
 
@@ -67,11 +97,20 @@ export function buildEngineScores(clients: RealClient[], config: FieldEngineConf
   return clients.map((c) => {
     const s = scoreClient(c, config)
     const realValue: Record<FieldIndicatorKey, string> = {
-      protocolCount: `${c.protocolCount}`,
+      protocolCount: `${c.protocolCount} em ${clientExposureMonths(c).toFixed(1).replace('.', ',')} meses · ${fmtRate(clientProtocolRate(c))}`,
       reasons: c.reasons.length ? c.reasons.join(', ') : '—',
-      scheduleCount: `${c.scheduleCount}`,
-      slaOverdue: `${c.slaLateCount}`,
-      avgSla: `${c.avgSlaDays.toFixed(1)} d`,
+      scheduleCount: `${c.scheduleCount} (informativo)`,
+      improdutive: fmtImprodCodes(c.improdCodes),
+      slaOverdue: c.clientReq?.atrasosPerdoados
+        ? `${effectiveSlaLate(c)} (+${c.clientReq.atrasosPerdoados} a pedido do cliente, não contam)`
+        : `${c.slaLateCount}`,
+      avgSla: (() => {
+        if (c.protocolCount === 0) return '— (sem protocolo no período)'
+        const a = effectiveAvgSla(c)
+        if (a !== null) return `${a.toFixed(1)} d`
+        return c.clientReq ? '— (só protocolos a pedido do cliente)' : '— (só protocolos em aberto)'
+      })(),
+      clientRequest: fmtClientRequest(c.clientReq),
       technician: c.technicians.length ? c.technicians.join(', ') : '—',
     }
     const indicators = FIELD_INDICATOR_ORDER.filter((k) => config.indicators[k]).map((key) => ({
@@ -86,8 +125,9 @@ export function buildEngineScores(clients: RealClient[], config: FieldEngineConf
       monthlyValue: c.monthlyValue,
       protocolCount: c.protocolCount,
       scheduleCount: c.scheduleCount,
-      slaLateCount: c.slaLateCount,
-      avgSlaDays: c.avgSlaDays,
+      improdCount: totalImprod(c.improdCodes),
+      slaLateCount: effectiveSlaLate(c),
+      avgSlaDays: effectiveAvgSla(c) ?? 0,
       reasons: c.reasons,
       technicians: c.technicians,
       healthScore: s.healthScore,

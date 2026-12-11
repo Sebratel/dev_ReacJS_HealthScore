@@ -3,9 +3,11 @@ import type {
   FieldIndicatorConfig,
   FieldIndicatorKey,
 } from '@/types'
+import { improdIndices } from '@/utils/improdutive'
+import { CLIENT_REQ_INDICES } from './clientRequest'
 
 export const FIELD_INDICATOR_ORDER: FieldIndicatorKey[] = [
-  'protocolCount', 'reasons', 'scheduleCount', 'slaOverdue', 'avgSla', 'technician',
+  'protocolCount', 'reasons', 'scheduleCount', 'improdutive', 'clientRequest', 'slaOverdue', 'avgSla', 'technician',
 ]
 
 interface Range { key: string; label: string; max: number; defaultPoints: number }
@@ -16,22 +18,28 @@ export function bucketByMax(value: number, ranges: Range[]): { key: string; labe
   return { key: r.key, label: r.label }
 }
 
-// Quantidade de protocolos (mais = pior)
+// Protocolos POR MÊS de exposição (item M2, 03/11/2026 — ver exposure.ts).
+// As chaves continuam as da contagem antiga para manter as notas já gravadas na
+// config oficial. Os limites traduzem a contagem antiga para uma janela de ~10
+// meses (01/01 a 03/11/2026), no ponto médio entre uma contagem e a seguinte:
+// contrato anterior à janela fica na mesma faixa de antes; contrato novo passa a
+// pesar pelo tempo que teve. Provisório até a recalibração pelo lift (Cancelados).
 export const PROTOCOL_RANGES: Range[] = [
-  { key: '1', label: '1 protocolo', max: 1, defaultPoints: 0 },
-  { key: '2-3', label: '2 a 3 protocolos', max: 3, defaultPoints: -5 },
-  { key: '4-6', label: '4 a 6 protocolos', max: 6, defaultPoints: -12 },
-  { key: '7-10', label: '7 a 10 protocolos', max: 10, defaultPoints: -20 },
-  { key: '11+', label: '11+ protocolos', max: Infinity, defaultPoints: -30 },
+  { key: '1', label: 'até 0,15/mês (≈ 1 em 10 meses)', max: 0.15, defaultPoints: 0 },
+  { key: '2-3', label: '0,15 a 0,35/mês (≈ 2 a 3 em 10 meses)', max: 0.35, defaultPoints: -5 },
+  { key: '4-6', label: '0,35 a 0,65/mês (≈ 4 a 6 em 10 meses)', max: 0.65, defaultPoints: -12 },
+  { key: '7-10', label: '0,65 a 1,05/mês (≈ 7 a 10 em 10 meses)', max: 1.05, defaultPoints: -20 },
+  { key: '11+', label: 'acima de 1,05/mês (≈ 11+ em 10 meses)', max: Infinity, defaultPoints: -30 },
 ]
 
 // Agendamentos (tentativas) — mais remarcações = pior
 export const SCHEDULE_RANGES: Range[] = [
   { key: '0', label: 'Sem agendamento', max: 0, defaultPoints: 0 },
-  { key: '1-2', label: '1 a 2 agendamentos', max: 2, defaultPoints: -3 },
-  { key: '3-5', label: '3 a 5 agendamentos', max: 5, defaultPoints: -10 },
-  { key: '6+', label: '6+ agendamentos', max: Infinity, defaultPoints: -18 },
+  { key: '1-2', label: '1 a 2 agendamentos', max: 2, defaultPoints: 0 },
+  { key: '3-5', label: '3 a 5 agendamentos', max: 5, defaultPoints: 0 },
+  { key: '6+', label: '6+ agendamentos', max: Infinity, defaultPoints: 0 },
 ]
+
 
 // SLAs atrasados (qtd. de protocolos fora do prazo)
 export const SLA_OVERDUE_RANGES: Range[] = [
@@ -57,10 +65,10 @@ const rangeIndices = (rs: Range[]) => rs.map((r) => ({ key: r.key, label: r.labe
 export const DEFAULT_FIELD_CONFIG: FieldEngineConfig = {
   indicators: {
     protocolCount: {
-      key: 'protocolCount', label: 'Quantidade de Protocolos', dynamic: false, mode: 'manual',
-      description: 'Pontuação por faixa de quantidade de protocolos de manutenção.',
+      key: 'protocolCount', label: 'Protocolos por mês', dynamic: false, mode: 'manual',
+      description: 'Pontuação por faixa de protocolos de reparo por mês de exposição (protocolos ÷ meses desde 01/01/2026 ou desde o contrato, se mais novo; mínimo 1 mês). Cliente novo com protocolo pesa mais. Contam só reparos feitos pela equipe de campo. Ficam fora: suporte remoto, prevenção, instalação, protocolos cancelados e protocolos de outras áreas (lista de tipos e equipes em scripts/queries/registry.mjs).',
       indices: rangeIndices(PROTOCOL_RANGES),
-      query: 'SELECT count(distinct a.id) FROM assignments a ... WHERE contract = :contractId;',
+      query: 'SELECT count(distinct a.id) FROM assignments a ... WHERE tipo em FIELD_MAINT_CODES AND equipe em FIELD_TEAMS AND contract = :contractId; ÷ max(meses de exposição, 1)',
     },
     reasons: {
       key: 'reasons', label: 'Motivos', dynamic: true, mode: 'manual', indices: [],
@@ -68,20 +76,32 @@ export const DEFAULT_FIELD_CONFIG: FieldEngineConfig = {
       query: 'SELECT unnest(categorias 1-4) FROM solicitation_service_categories ...;',
     },
     scheduleCount: {
-      key: 'scheduleCount', label: 'Agendamentos', dynamic: false, mode: 'manual',
-      description: 'Pontuação por faixa de tentativas de agendamento (service_desk_slots).',
+      key: 'scheduleCount', label: 'Agendamentos (informativo)', dynamic: false, mode: 'manual',
+      description: 'Informativo, sem pontos (item M6): visitas agendadas, com horários de 30 minutos seguidos do mesmo protocolo contando 1 visita. A agenda não guarda remarcação e quase todo protocolo tem 1 visita, então pontuar aqui repetiria a contagem de protocolos. A remarcação passou a ser medida em Improdutivas.',
       indices: rangeIndices(SCHEDULE_RANGES),
-      query: 'SELECT count(distinct sds.id) FROM service_desk_slots sds ...;',
+      query: 'SELECT count(visitas) FROM service_desk_slots sds ... (horários seguidos do mesmo protocolo = 1 visita);',
+    },
+    improdutive: {
+      key: 'improdutive', label: 'Improdutivas', dynamic: false, mode: 'manual',
+      description: 'Visitas improdutivas pelo código de motivo do relato. Causa da empresa (inclui chuva e risco) conta contra; ação do cliente atendida como ele pediu conta a favor. Conta 1 por visita (protocolo × dia) e código, inclusive em protocolo cancelado (a visita aconteceu). Pontos somados, com limite de −18 contra e +5 a favor. Tabela de códigos em src/utils/improdutive.ts.',
+      indices: improdIndices(),
+      query: 'SELECT código (MAN/INST/OPER no texto do relato), count(distinct (protocolo, dia do relato)) FROM reports r ... (inclui protocolo cancelado) GROUP BY contrato, código;',
+    },
+    clientRequest: {
+      key: 'clientRequest', label: 'Agendamento a pedido do cliente', dynamic: false, mode: 'manual',
+      description: 'Protocolo marcado a pedido do cliente (checklist de abertura; sem ele, a máscara do relato; a partir de 01/11/2026 só o checklist). Atendido no dia pedido e sem improdutiva: conta a favor, o atraso não conta e sai da Média de SLA. Remarcado pelo cliente: neutro. Improdutiva da empresa ou encerrado depois do dia pedido: protocolo normal e conta contra. Pontos por protocolo, limite +5 / −9.',
+      indices: CLIENT_REQ_INDICES.map((i) => ({ ...i })),
+      query: 'Q_FIELD_CLIENT_REQ: checklist/máscara + agenda + códigos de improdutiva → ok / neutro / falha por protocolo;',
     },
     slaOverdue: {
       key: 'slaOverdue', label: 'SLAs Atrasados', dynamic: false, mode: 'manual',
-      description: 'Pontuação por quantidade de protocolos concluídos/abertos fora do prazo (final_deadline).',
+      description: 'Pontuação por quantidade de protocolos concluídos/abertos fora do prazo (prazo do responsável no protocolo, assignment_incidents.responsible_final_date).',
       indices: rangeIndices(SLA_OVERDUE_RANGES),
-      query: 'SELECT count(*) WHERE conclusion_date > final_deadline OR (em aberto e vencido);',
+      query: 'SELECT count(*) WHERE conclusion_date > responsible_final_date OR (em aberto e vencido);',
     },
     avgSla: {
       key: 'avgSla', label: 'Média de SLA', dynamic: false, mode: 'manual',
-      description: 'Pontuação por faixa de tempo médio de conclusão (created → conclusion_date).',
+      description: 'Pontuação por faixa de tempo médio de conclusão (created → conclusion_date), só com os protocolos encerrados. Contrato só com protocolos em aberto fica sem leitura e não pontua.',
       indices: rangeIndices(AVG_SLA_RANGES),
       query: 'SELECT avg(conclusion_date - created) FROM assignments a ...;',
     },
