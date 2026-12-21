@@ -976,6 +976,50 @@ group by mhs.splitter_code
 `,
   },
   {
+    id: 'Q_MARIA_CSAT', engine: 'relacionamento', db: 'mariadb',
+    title: 'CSAT da Native por telefone (MariaDB)',
+    description:
+      'Última nota e contagem de respostas da pesquisa da URA (relatório 107 da Native, tabela API_WebDeveloper.db_native_avaliations), agregadas por TELEFONE normalizado. O casamento telefone → contrato acontece no ETL (scripts/fetch-clients.mjs), não aqui: a base de contratos vem do PostgreSQL. Janela de 180 dias — a régua de plano de ação corta por dias dentro dela.',
+    params: [],
+    sql: `
+-- Dedupe por atendimento: numa transferência a MESMA nota aparece nas duas
+-- pernas. O filtro de 10 dígitos já tira a perna do ramal interno (4 dígitos,
+-- 2.279 linhas em 21/12/2026); o row_number cobre os 11 casos que sobram.
+with linhas as (
+  select cod_atendimento, nom_pergunta, cast(nom_valor as unsigned) nota, dat_resposta,
+         regexp_replace(num_telefone, '[^0-9]', '') d,
+         row_number() over (partition by cod_atendimento, nom_pergunta order by dat_resposta) rn_at
+  from API_WebDeveloper.db_native_avaliations
+  where origem = 'native_relatorio_107'
+    and nom_valor regexp '^[1-5]$'
+    and dat_resposta >= date_sub(now(), interval 180 day)
+    and length(regexp_replace(num_telefone, '[^0-9]', '')) >= 10
+),
+-- Normaliza para DDD + 8 dígitos finais. Casa 43,8% dos telefones contra a
+-- base (1.805 de 4.125 em 21/12/2026); comparar os 10 últimos dígitos casa só
+-- 38,4%, porque um lado guarda o 9 do celular e o outro nem sempre.
+-- Celular e fixo não colidem: o 8º dígito final de celular é 8 ou 9, o de fixo
+-- vai de 2 a 5.
+tel as (
+  select nota, dat_resposta, concat(left(sd, 2), right(sd, 8)) telefone
+  from (select nota, dat_resposta,
+               case when length(d) in (12, 13) and left(d, 2) = '55' then substr(d, 3) else d end sd
+        from linhas where rn_at = 1) x
+),
+ord as (
+  select telefone, nota, dat_resposta,
+         row_number() over (partition by telefone order by dat_resposta desc) rn
+  from tel
+)
+select telefone,
+       max(case when rn = 1 then nota end) ultima_nota,
+       max(case when rn = 1 then dat_resposta end) ultima_em,
+       count(*) respostas,
+       sum(nota <= 2) detratoras
+from ord group by telefone
+`,
+  },
+  {
     id: 'Q_NET_INFRA', engine: 'rede', db: 'postgres',
     title: 'Infra de rede dos clientes (PostgreSQL)',
     description: 'Site/concentrador/AP/splitter/slot/pon por CONTRATO (TODA a base passada, não só splitters com massiva). O cruzamento com massivas é feito no ETL por splitter_code, contrato a contrato (scripts/net/networkJoin.mjs). Até 10/12/2026 vinha por cliente e o contrato somava as massivas dos splitters de todos os contratos do cliente (RD1).',

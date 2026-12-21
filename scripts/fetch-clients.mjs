@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
 import { makePool } from './db.mjs'
 import { makeMariaPool } from './db-maria.mjs'
+import { aplicarCsat } from './csat.mjs'
 import { makeAutoIspPool } from './db-autoisp.mjs'
 import { buildEffectiveQueries } from './queries/index.mjs'
 import { FROM_DATE, NON_BILLED_CONTRACT_TYPES } from './queries/registry.mjs'
@@ -71,7 +72,7 @@ const {
   Q_FIELD_PROT, Q_FIELD_SCHED, Q_FIELD_REASONS, Q_FIELD_REASON_LIST, Q_FIELD_TECH_LIST, Q_FIELD_IMPROD, Q_FIELD_CLIENT_REQ,
   Q_INST_PROT, Q_INST_SCHED, Q_INST_TECH_LIST, Q_INST_IMPROD, Q_INST_JOURNEY, Q_UMOV_SALES,
   Q_REL_PROT, Q_REL_DIM, Q_REL_TYPE_LIST, Q_REL_ATT_LIST,
-  Q_MARIA_SPLITTER, Q_NET_INFRA, Q_NET_INFRA_CANCELLED,
+  Q_MARIA_SPLITTER, Q_MARIA_CSAT, Q_NET_INFRA, Q_NET_INFRA_CANCELLED,
   Q_INV_AGG, Q_INV_DIAS, Q_RENEG_AGG, Q_TRUST_AGG,
   Q_AUTOISP_ONU_STATUS, Q_AUTOISP_ONU_HEALTH, Q_AUTOISP_ONU_LAN, Q_AUTOISP_CPE, Q_AUTOISP_WIFI,
   Q_WD_PROT,
@@ -268,6 +269,26 @@ try {
         overage: r.avg_overage_min != null ? Number(r.avg_overage_min) : 0,
       })
     }
+
+    // CSAT da URA ligado ao contrato pelo TELEFONE — aqui, antes do
+    // STRIP_FIELDS, que é o único momento em que o telefone existe. Do
+    // snapshot sai só a nota e a data; nenhum dado pessoal.
+    // Falhar aqui NÃO derruba a carga: o campo fica vazio e a régua de
+    // detrator simplesmente não seleciona ninguém — igual aos outros
+    // trechos opcionais (AutoISP, Data Hub).
+    let csatRows = []
+    try {
+      const [r] = await maria.query(Q_MARIA_CSAT)
+      csatRows = r
+    } catch (e) {
+      console.warn(`  CSAT (relatório 107): falhou — ${e.message} (contratos ficam sem nota)`)
+    }
+    const csat = aplicarCsat(clients, csatRows)
+    console.log(
+      `CSAT (MariaDB): ${csat.telefonesNoCsat} telefones na pesquisa · ` +
+      `${csat.comCsat} contratos casaram · ${csat.detratores} com última nota 1-2 · ` +
+      `${csat.compartilhados} em telefone dividido por mais de um contrato`,
+    )
   } finally { await maria.end() }
   const massiveCodes = Array.from(massiveBySplitter.keys())
   const totalMassives = Array.from(massiveBySplitter.values()).reduce((a, v) => a + v.count, 0)

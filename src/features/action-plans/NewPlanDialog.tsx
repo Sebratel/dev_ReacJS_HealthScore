@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { X, Loader2, AlertTriangle, Users, Target, Save } from 'lucide-react'
+import { X, Loader2, AlertTriangle, Users, Target, Save, MessageSquareWarning } from 'lucide-react'
 import { HEALTH_LABELS } from '@/components/ui/HealthGauge'
 import { formatCurrency } from '@/utils/cn'
 import { realByCity } from '@/data/realClients'
@@ -63,6 +63,9 @@ export function NewPlanDialog({ onClose, onCriado }: Props) {
   const [mrrMax, setMrrMax] = useState('')
   const [indicador, setIndicador] = useState('')
   const [indicadorPontos, setIndicadorPontos] = useState('')
+  const [csatAtivo, setCsatAtivo] = useState(false)
+  const [csatNotaMax, setCsatNotaMax] = useState('2')
+  const [csatDias, setCsatDias] = useState('30')
   const [credito, setCredito] = useState<string>('')
   const [salvarComoRegua, setSalvarComoRegua] = useState(false)
 
@@ -97,6 +100,9 @@ export function NewPlanDialog({ onClose, onCriado }: Props) {
     indicador: indicador
       ? { key: indicador, pontosMax: indicadorPontos ? -Math.abs(Number(indicadorPontos)) : null }
       : null,
+    csat: csatAtivo
+      ? { notaMax: csatNotaMax ? Number(csatNotaMax) : 2, diasMax: csatDias ? Number(csatDias) : null }
+      : null,
   })
 
   // Prévia a cada mudança da régua, com atraso — cada cálculo varre a base
@@ -117,7 +123,7 @@ export function NewPlanDialog({ onClose, onCriado }: Props) {
     }, 400)
     return () => { alive = false; clearTimeout(id) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [setor, modo, classificacaoMinima, scoreMax, cidade, mrrMin, mrrMax, indicador, indicadorPontos])
+  }, [setor, modo, classificacaoMinima, scoreMax, cidade, mrrMin, mrrMax, indicador, indicadorPontos, csatAtivo, csatNotaMax, csatDias])
 
   const criar = async () => {
     setCriando(true)
@@ -256,6 +262,45 @@ export function NewPlanDialog({ onClose, onCriado }: Props) {
                 />
               </label>
             </div>
+
+            {/* Pesquisa da URA. Serve como RÉGUA, não como pontuação: alcança
+                ~2% da base, e quem responde é quem ficou na linha até o fim.
+                Como lista de trabalho, ao contrário, presta — por isso entra
+                aqui e não como indicador do Relacionamento. */}
+            <div className="rounded-lg border border-outline/60 bg-surface-container-low/40 p-2.5 space-y-2">
+              <label className="flex items-center gap-2 text-[11px] text-on-surface cursor-pointer">
+                <input
+                  type="checkbox" checked={csatAtivo} onChange={(e) => setCsatAtivo(e.target.checked)}
+                  className="accent-primary"
+                />
+                <MessageSquareWarning size={11} /> Só quem avaliou mal a pesquisa da URA
+              </label>
+              {csatAtivo && (
+                <>
+                  <div className="grid grid-cols-2 gap-3">
+                    <label className="flex flex-col gap-1">
+                      <span className={rotulo}>Nota até</span>
+                      <select value={csatNotaMax} onChange={(e) => setCsatNotaMax(e.target.value)} className={campo}>
+                        <option value="1">1 — muito insatisfeito</option>
+                        <option value="2">2 — insatisfeito</option>
+                        <option value="3">3 — neutro</option>
+                      </select>
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span className={rotulo}>Nos últimos (dias)</span>
+                      <input
+                        type="number" min={1} max={180} value={csatDias}
+                        onChange={(e) => setCsatDias(e.target.value)} placeholder="30" className={campo}
+                      />
+                    </label>
+                  </div>
+                  <p className="text-[10px] text-on-surface-variant/80 leading-snug">
+                    A pesquisa alcança cerca de <strong>2% da base</strong> — ela é ligada ao contrato pelo
+                    telefone, e nem todo telefone casa. Espere dezenas de contratos, não milhares.
+                  </p>
+                </>
+              )}
+            </div>
           </div>
 
           {/* ─── Crédito ─── */}
@@ -304,6 +349,12 @@ export function NewPlanDialog({ onClose, onCriado }: Props) {
                     {preview.selecionados.map((a) => (
                       <li key={a.contratoId} className="text-[10px] text-on-surface-variant font-mono truncate">
                         #{a.contratoId} · {a.nome} · score {a.score} · {formatCurrency(a.mrr)}
+                        {a.csatNota != null && (
+                          <span className="text-risk-critical"> · nota {a.csatNota}</span>
+                        )}
+                        {a.csatCompartilhado && (
+                          <span className="text-on-surface-variant/60" title="O telefone atende mais de um contrato: a ligação pode ter sido sobre o outro."> · tel. dividido</span>
+                        )}
                       </li>
                     ))}
                     {preview.truncado && (

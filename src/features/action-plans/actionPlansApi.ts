@@ -197,13 +197,25 @@ export interface ReguaDefinicao {
   mrrMin?: number | null
   mrrMax?: number | null
   indicador?: { key: string; pontosMin?: number | null; pontosMax?: number | null } | null
+  /**
+   * Pesquisa de satisfação da URA (relatório 107 da Native), ligada ao
+   * contrato pelo telefone no ETL. Serve como RÉGUA, não como pontuação:
+   * alcança ~2% da base e 87,8% das notas são 4-5, porque quem responde é
+   * quem ficou na linha até o fim. Como lista de trabalho, são ~55
+   * contratos/mês com nome e insatisfação declarada.
+   */
+  csat?: { notaMin?: number | null; notaMax?: number | null; diasMax?: number | null } | null
   quantidade?: number | null
 }
 
 export interface ReguaPreview {
   setor: string
   /** AMOSTRA (até 50). A contagem real está em `amostraDe`. */
-  selecionados: { contratoId: string; nome: string; cidade: string; mrr: number; score: number; classificacao: string }[]
+  selecionados: {
+    contratoId: string; nome: string; cidade: string; mrr: number; score: number; classificacao: string
+    /** Só quando a régua é de CSAT. */
+    csatNota?: number | null; csatEm?: string | null; csatCompartilhado?: boolean
+  }[]
   amostraDe: number
   truncado: boolean
   /** Quantos casaram com a régua, incluindo os que já estão em plano. */

@@ -10,6 +10,9 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
-    include: ['server/**/*.test.mjs', 'server/**/*.test.ts', 'src/**/*.test.ts'],
+    // `scripts/` entrou em 21/12/2026 com o CSAT: o ETL não tinha teste
+    // nenhum, e o casamento telefone → contrato é justamente o tipo de código
+    // que falha em silêncio (casa zero e parece "ninguém respondeu").
+    include: ['server/**/*.test.mjs', 'server/**/*.test.ts', 'src/**/*.test.ts', 'scripts/**/*.test.mjs'],
   },
 })

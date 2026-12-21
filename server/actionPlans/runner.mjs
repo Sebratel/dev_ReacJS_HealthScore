@@ -141,6 +141,10 @@ export function selecionarPorRegua(setor, definicao = {}, emPlano = null) {
 
   const rankLimite = definicao.classificacaoMinima ? (CLASS_RANK[definicao.classificacaoMinima] ?? 9) : null
   const cidade = definicao.cidade || null
+  // O score traz o que a engine pontua; o CSAT vive no contrato (o ETL o
+  // escreve lá, ver scripts/csat.mjs). Daí o índice por id.
+  const porContrato = definicao.csat ? new Map(clients.map((c) => [String(c.clientId), c])) : null
+  const agora = Date.now()
   const casou = scores.filter((s) => {
     if (cidade && s.city !== cidade) return false
     if (rankLimite != null && (CLASS_RANK[s.classification] ?? 9) > rankLimite) return false
@@ -159,6 +163,26 @@ export function selecionarPorRegua(setor, definicao = {}, emPlano = null) {
       if (definicao.indicador.pontosMax != null && pts > Number(definicao.indicador.pontosMax)) return false
       if (definicao.indicador.pontosMin != null && pts < Number(definicao.indicador.pontosMin)) return false
     }
+    // Régua por CSAT: "quem deu nota 1 ou 2 nos últimos 30 dias".
+    //
+    // Serve como RÉGUA, não como indicador de pontuação: a pesquisa alcança
+    // ~2% da base (43,8% dos telefones casam, sobre uma adesão de 10,6%) e
+    // 87,8% das notas são 4-5, porque quem responde é quem ficou na linha até
+    // o fim. Pontuar com isso mediria quem respondeu. Como lista de trabalho,
+    // ao contrário, são ~55 contratos/mês com nome e problema declarado.
+    if (definicao.csat) {
+      const c = porContrato.get(String(s.customerId))
+      const nota = c?.csatUltimaNota
+      if (nota == null) return false
+      if (definicao.csat.notaMax != null && nota > Number(definicao.csat.notaMax)) return false
+      if (definicao.csat.notaMin != null && nota < Number(definicao.csat.notaMin)) return false
+      if (definicao.csat.diasMax != null) {
+        const em = c?.csatUltimaEm ? Date.parse(c.csatUltimaEm) : NaN
+        // Sem data não dá para dizer que está dentro da janela — fica de fora.
+        if (!Number.isFinite(em)) return false
+        if ((agora - em) / 86400000 > Number(definicao.csat.diasMax)) return false
+      }
+    }
     return true
   })
 
@@ -175,6 +199,17 @@ export function selecionarPorRegua(setor, definicao = {}, emPlano = null) {
       mrr: Number(s.monthlyValue) || 0,
       score: s.healthScore,
       classificacao: s.classification,
+      // Só quando a régua é de CSAT: quem vai ligar precisa ver a nota e
+      // quando foi, e saber se o telefone é dividido com outro contrato (a
+      // ligação pode ter sido sobre o outro).
+      ...(porContrato ? (() => {
+        const c = porContrato.get(String(s.customerId))
+        return {
+          csatNota: c?.csatUltimaNota ?? null,
+          csatEm: c?.csatUltimaEm ?? null,
+          csatCompartilhado: !!c?.csatTelefoneCompartilhado,
+        }
+      })() : {}),
     })),
     casaram: casou.length,
     jaEmPlano: jaEmPlano.length,
