@@ -54,9 +54,19 @@ services:
     # ── Teto de memória ──────────────────────────────────────────────
     # MEDIDO em 21/12/2026, com 86.000 contratos (a base inteira carregada) e
     # JÁ com o orçamento do cache de score valendo (SCORE_CACHE_MB, 768 MB):
-    #   snapshot carregado ............................ 1,3 GB rss
-    #   + dashboard, 7 engines e Previsão ............. 2,1 GB rss · 1,2 GB heap
-    #   + recarga do ETL com tudo quente .............. 2,8 GB rss · 1,8 GB heap
+    #   dashboard, 7 engines e Previsão quentes ....... 1,9 GB rss · 1,8 GB heap
+    #   + recarga do snapshot por cima disso .......... 2,8 GB rss · 1,6 GB heap
+    #
+    # ATENÇÃO ao dimensionar: o pico de RSS NÃO acompanha o teto de heap. Com
+    # 3072, 2432 e 2304 MB de heap, o pico foi 2.602, 2.795 e 2.782 MB de RSS
+    # — a mesma coisa. O pico é o buffer gzip + o texto do JSON + as duas
+    # bases vivas durante a recarga, e quase nada disso mora no old-space que
+    # o --max-old-space-size limita. Baixar o heap NÃO baixa o que o container
+    # precisa; só adianta a morte com log. Dimensione o mem_limit pelo RSS.
+    #
+    # Daí estes números: teto = pior RSS (2,8 GB) + 28% de folga = 3.584 MB; e
+    # o heap 1,2 GB abaixo do teto, que é a distância medida entre heap e RSS
+    # — assim o V8 bate no limite DELE antes de o kernel bater no do container.
     #
     # O pior caso é a MADRUGADA: o ETL grava o snapshot novo, a API segura a
     # base velha e a nova ao mesmo tempo, e as entradas antigas do cache de
@@ -76,15 +86,16 @@ services:
     # "JavaScript heap out of memory" NO LOG. O SIGKILL do kernel não escreve
     # nada — é por isso que as quedas apareciam como 502 sem causa nenhuma.
     #
-    # Se a base crescer muito além de 86 mil, suba API_MEM_LIMIT e
-    # API_HEAP_MB juntos (o heap sempre ~75% do teto do container).
-    mem_limit: ${API_MEM_LIMIT:-4g}
-    memswap_limit: ${API_MEM_LIMIT:-4g}
+    # Se a base crescer muito além de 86 mil, meça o pior RSS de novo (base
+    # quente + recarga do snapshot por cima) e suba API_MEM_LIMIT para esse
+    # valor + ~25%; API_HEAP_MB acompanha 1,2 GB abaixo do teto.
+    mem_limit: ${API_MEM_LIMIT:-3584m}
+    memswap_limit: ${API_MEM_LIMIT:-3584m}
     networks:
       - churniq
     environment:
       API_PORT: 8787
-      NODE_OPTIONS: --max-old-space-size=${API_HEAP_MB:-3072}
+      NODE_OPTIONS: --max-old-space-size=${API_HEAP_MB:-2304}
       # Orçamento do cache de score, em MB (padrão 768). Ver server/engines.mjs.
       SCORE_CACHE_MB: ${SCORE_CACHE_MB:-}
       # Domínio de e-mail permitido para acessar (todos @domínio = viewer).
@@ -186,7 +197,7 @@ services:
     restart: unless-stopped
     # ── Teto de memória ──────────────────────────────────────────────
     # NÃO medido: medir exigiria rodar a carga completa contra o ERP. O valor
-    # é dimensionado por cima do que a API precisa (3,0 GB medidos), porque o
+    # é dimensionado por cima do que a API precisa (2,8 GB medidos), porque o
     # ETL segura as linhas cruas das queries, monta os 86 mil contratos, faz
     # JSON.stringify (233 MB de texto) e ainda comprime.
     #
