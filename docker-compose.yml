@@ -17,6 +17,10 @@ services:
     pull_policy: build
     container_name: healthyscore-web
     restart: unless-stopped
+    # nginx servindo arquivo estático fica em dezenas de MB. O teto aqui é
+    # barato e tira o front da disputa por memória do host.
+    mem_limit: ${WEB_MEM_LIMIT:-256m}
+    memswap_limit: ${WEB_MEM_LIMIT:-256m}
     networks:
       - churniq
     # Só entra no ar depois que o backend responde ao healthcheck — assim o
@@ -47,10 +51,35 @@ services:
     pull_policy: build
     container_name: churniq-api
     restart: unless-stopped
+    # ── Teto de memória ──────────────────────────────────────────────
+    # MEDIDO em 21/12/2026, com 86.000 contratos (a base inteira carregada):
+    #   snapshot carregado ............................ 1,1 GB
+    #   + dashboard e as 7 engines no cache ........... 1,9 GB
+    #   + coortes da Previsão (ativos e cancelados) ... 2,3 GB
+    #   + recarga do ETL com tudo quente .............. 3,0 GB  ← pior caso
+    #
+    # O pior caso é a MADRUGADA: o ETL grava o snapshot novo, a API segura a
+    # base velha e a nova ao mesmo tempo, e as entradas antigas do cache de
+    # score só saem pelo LRU de 24 — convivem com as novas por um tempo.
+    #
+    # Sem teto, o Node cresce até o KERNEL matar alguém, e o kernel escolhe
+    # pelo maior RSS do momento: pode ser um container VIZINHO. Com teto, só
+    # este morre, e o `restart: unless-stopped` levanta de novo.
+    #
+    # NODE_OPTIONS fica ABAIXO do mem_limit de propósito: ao se aproximar, o
+    # V8 faz GC agressivo e, se ainda assim estourar, morre escrevendo
+    # "JavaScript heap out of memory" NO LOG. O SIGKILL do kernel não escreve
+    # nada — é por isso que as quedas apareciam como 502 sem causa nenhuma.
+    #
+    # Se a base crescer muito além de 86 mil, suba API_MEM_LIMIT e
+    # API_HEAP_MB juntos (o heap sempre ~75% do teto do container).
+    mem_limit: ${API_MEM_LIMIT:-4g}
+    memswap_limit: ${API_MEM_LIMIT:-4g}
     networks:
       - churniq
     environment:
       API_PORT: 8787
+      NODE_OPTIONS: --max-old-space-size=${API_HEAP_MB:-3072}
       # Domínio de e-mail permitido para acessar (todos @domínio = viewer).
       ALLOWED_DOMAIN: ${ALLOWED_DOMAIN:-sebratel.com.br}
       # ── Controle de acesso (RBAC) ──
@@ -148,6 +177,22 @@ services:
     pull_policy: build
     container_name: churniq-etl
     restart: unless-stopped
+    # ── Teto de memória ──────────────────────────────────────────────
+    # NÃO medido: medir exigiria rodar a carga completa contra o ERP. O valor
+    # é dimensionado por cima do que a API precisa (3,0 GB medidos), porque o
+    # ETL segura as linhas cruas das queries, monta os 86 mil contratos, faz
+    # JSON.stringify (233 MB de texto) e ainda comprime.
+    #
+    # É o container que mais importa limitar: ele estoura às 3h, exatamente
+    # quando a API também está no pico da recarga. Sem teto nos dois, é o host
+    # que decide quem morre.
+    #
+    # Errar para baixo aqui custa pouco: se o ETL morrer, o snapshot anterior
+    # continua no volume e a API segue servindo a base de ontem — degrada, não
+    # cai. Confira a primeira madrugada depois do deploy (OOMKilled no estado
+    # do container) e suba ETL_MEM_LIMIT/ETL_HEAP_MB se for o caso.
+    mem_limit: ${ETL_MEM_LIMIT:-5g}
+    memswap_limit: ${ETL_MEM_LIMIT:-5g}
     networks:
       - churniq
     command: ["node", "scripts/etl-scheduler.mjs"]
@@ -157,6 +202,7 @@ services:
     healthcheck:
       disable: true
     environment:
+      NODE_OPTIONS: --max-old-space-size=${ETL_HEAP_MB:-3840}
       SNAPSHOT_OUT: /snapshot/realClients.data
       QUERY_OVERRIDES_PATH: /app/data/query-overrides.json
       # Hora local da execução diária (0-23). Force uma execução ao subir com
