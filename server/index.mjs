@@ -25,7 +25,7 @@ import { getCatalog, ENGINE_LABELS } from '../scripts/queries/index.mjs'
 import { writeOverride, deleteOverride, OVERRIDES_PATH } from '../scripts/queries/overrides.mjs'
 import { getQueryDef } from '../scripts/queries/registry.mjs'
 import { getStatus as datasetStatus, getClients, getCancelledClients, getDataset } from './dataset.mjs'
-import { runEngine, runDashboard, ENGINE_KEYS } from './engines.mjs'
+import { runEngine, runDashboard, ENGINE_KEYS, scoreCacheStats } from './engines.mjs'
 import { getClientHistory, getScoreHistoryStatus } from './scoreHistory.mjs'
 import { getMonthlyCohort } from './monthlyCohortStore.mjs'
 import { buildSuggestions, deriveLists } from '../src/features/cancellation-profiles/suggestionEngine.ts'
@@ -131,7 +131,10 @@ app.put('/api/config/thresholds', requireAuth({ minRole: 'admin' }), (req, res) 
 // Status da base materializada (snapshot completo carregado em memória pelo
 // backend). Fundação dos endpoints paginados por engine.
 app.get('/api/dataset/status', requireAuth(), (_req, res) => {
-  res.json(datasetStatus())
+  // `scoreCache` junto: e por ele que se ve se o orcamento de memoria do
+  // cache de score esta apertado (muitos despejos com poucos acertos quer
+  // dizer alternancia cara entre telas) ou folgado. Ver SCORE_CACHE_MB.
+  res.json({ ...datasetStatus(), scoreCache: scoreCacheStats() })
 })
 
 // Metadados leves da base (tudo menos o array pesado de clientes) — o front

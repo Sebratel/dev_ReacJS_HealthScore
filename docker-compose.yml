@@ -52,15 +52,20 @@ services:
     container_name: churniq-api
     restart: unless-stopped
     # ── Teto de memória ──────────────────────────────────────────────
-    # MEDIDO em 21/12/2026, com 86.000 contratos (a base inteira carregada):
-    #   snapshot carregado ............................ 1,1 GB
-    #   + dashboard e as 7 engines no cache ........... 1,9 GB
-    #   + coortes da Previsão (ativos e cancelados) ... 2,3 GB
-    #   + recarga do ETL com tudo quente .............. 3,0 GB  ← pior caso
+    # MEDIDO em 21/12/2026, com 86.000 contratos (a base inteira carregada) e
+    # JÁ com o orçamento do cache de score valendo (SCORE_CACHE_MB, 768 MB):
+    #   snapshot carregado ............................ 1,3 GB rss
+    #   + dashboard, 7 engines e Previsão ............. 2,1 GB rss · 1,2 GB heap
+    #   + recarga do ETL com tudo quente .............. 2,8 GB rss · 1,8 GB heap
     #
     # O pior caso é a MADRUGADA: o ETL grava o snapshot novo, a API segura a
     # base velha e a nova ao mesmo tempo, e as entradas antigas do cache de
-    # score só saem pelo LRU de 24 — convivem com as novas por um tempo.
+    # score convivem com as novas até o despejo.
+    #
+    # Antes do orçamento, o MESMO cenário retinha 2,8 GB de heap contra 0,8 GB
+    # agora: o cache contava ENTRADAS (24), não bytes, e a 86 mil contratos
+    # uma entrada pesa até 200 MB. Se SCORE_CACHE_MB subir, API_HEAP_MB e
+    # API_MEM_LIMIT sobem junto.
     #
     # Sem teto, o Node cresce até o KERNEL matar alguém, e o kernel escolhe
     # pelo maior RSS do momento: pode ser um container VIZINHO. Com teto, só
@@ -80,6 +85,8 @@ services:
     environment:
       API_PORT: 8787
       NODE_OPTIONS: --max-old-space-size=${API_HEAP_MB:-3072}
+      # Orçamento do cache de score, em MB (padrão 768). Ver server/engines.mjs.
+      SCORE_CACHE_MB: ${SCORE_CACHE_MB:-}
       # Domínio de e-mail permitido para acessar (todos @domínio = viewer).
       ALLOWED_DOMAIN: ${ALLOWED_DOMAIN:-sebratel.com.br}
       # ── Controle de acesso (RBAC) ──
@@ -203,6 +210,8 @@ services:
       disable: true
     environment:
       NODE_OPTIONS: --max-old-space-size=${ETL_HEAP_MB:-3840}
+      # O ETL também pontua (reavaliação dos planos e coorte mensal).
+      SCORE_CACHE_MB: ${SCORE_CACHE_MB:-}
       SNAPSHOT_OUT: /snapshot/realClients.data
       QUERY_OVERRIDES_PATH: /app/data/query-overrides.json
       # Hora local da execução diária (0-23). Force uma execução ao subir com

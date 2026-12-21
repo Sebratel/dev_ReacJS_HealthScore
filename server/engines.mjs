@@ -41,8 +41,82 @@ export const ENGINE_KEYS = Object.keys(ENGINES)
 // Pontua a base UMA vez por (engine + config + limiares + versão do snapshot).
 // Paginar/filtrar/trocar aba reusa o array pontuado (barato). Invalida sozinho
 // quando a config muda (hash) ou entra o snapshot novo da madrugada (mtime).
-const scoreCache = new Map()
-const SCORE_CACHE_LIMIT = 24
+const scoreCache = new Map()   // chave -> { entry, bytes }
+
+// ─── Orçamento: BYTES, não número de entradas ──────────────────
+// Era `SCORE_CACHE_LIMIT = 24`, uma contagem. A 86 mil contratos uma entrada
+// pesa de 28 a 200 MB (medido em 21/12/2026), então um teto de 24 entradas
+// permitia alguns GB — não limitava nada. As 7 engines sozinhas retêm 760 MB;
+// abrir a Previsão soma outros ~460 MB com a coorte de cancelados.
+//
+// 768 MB por padrão: cabe no heap de 3072 MB da stack junto com o snapshot
+// (~1 GB) e o pico transitório da recarga da madrugada (~+1 GB). Para subir,
+// suba API_HEAP_MB e API_MEM_LIMIT junto — ver docker-compose.yml.
+const SCORE_CACHE_BYTES = Math.max(1, Number(process.env.SCORE_CACHE_MB) || 768) * 1048576
+let bytesEmUso = 0
+const contadores = { acertos: 0, erros: 0, despejos: 0 }
+
+// Custo aproximado de uma entrada, AMOSTRANDO o próprio dado.
+//
+// Medido nas 7 engines em 21/12/2026: o que a entrada retém no heap fica
+// entre 0,96x e 1,15x do tamanho em JSON dos scores — dispersão de só 1,20x,
+// mesmo com populações de 22 mil a 86 mil e formas de indicador diferentes.
+// Por isso amostra, em vez de guardar um bytes-por-cliente fixo: a constante
+// envelheceria a cada mudança de forma dos indicadores, a amostra acompanha
+// sozinha. 50 itens em passo fixo custam microssegundos, e isto só roda no
+// MISS, que já custa segundos.
+const AMOSTRA = 50
+const FATOR = 1.25   // acima do 1,15x medido: errar para cima só despeja antes
+function custoAproximado(entry) {
+  const scores = entry?.data?.scores
+  const n = Array.isArray(scores) ? scores.length : 0
+  // Engine sem array de scores (forma inesperada): estima pela população, com
+  // o pior caso medido (2,4 KB por cliente). Nunca devolve 0 — entrada de
+  // custo zero nunca seria despejada e furaria o orçamento em silêncio.
+  if (!n) return Math.max(4096, (entry?.population?.length ?? 0) * 2458)
+  const passo = Math.max(1, Math.floor(n / AMOSTRA))
+  let bytes = 0, vistos = 0
+  for (let i = 0; i < n && vistos < AMOSTRA; i += passo) {
+    try { bytes += JSON.stringify(scores[i])?.length ?? 0 } catch { /* ciclo/BigInt: pula a amostra */ }
+    vistos++
+  }
+  if (!vistos || !bytes) return Math.max(4096, n * 2458)
+  return Math.max(4096, Math.round((bytes / vistos) * n * FATOR))
+}
+
+// Guarda despejando o MENOS USADO RECENTEMENTE até caber.
+// O Map preserva a ordem de inserção e o acerto reinsere a chave no fim (ver
+// scoredEngineData), então a primeira chave é a mais antiga EM USO — LRU de
+// verdade, não FIFO. Importa aqui: quem alterna entre o dashboard e a
+// Previsão tem working set maior que o orçamento, e o FIFO despejaria
+// justamente a aba para a qual a pessoa vai voltar.
+function guardar(chave, entry) {
+  const bytes = custoAproximado(entry)
+  while (bytesEmUso + bytes > SCORE_CACHE_BYTES && scoreCache.size > 0) {
+    const velha = scoreCache.keys().next().value
+    bytesEmUso = Math.max(0, bytesEmUso - (scoreCache.get(velha)?.bytes ?? 0))
+    scoreCache.delete(velha)
+    contadores.despejos++
+  }
+  // Uma entrada maior que o orçamento inteiro fica mesmo assim: é o resultado
+  // que a requisição precisa devolver. O cache segura ela sozinha até o
+  // próximo miss. Sem isto, o laço acima giraria para sempre.
+  scoreCache.set(chave, { entry, bytes })
+  bytesEmUso += bytes
+}
+
+// Estado do cache — serve para saber se o orçamento está apertado demais
+// (muitos despejos com poucos acertos = alternância cara) ou folgado.
+export function scoreCacheStats() {
+  return {
+    entradas: scoreCache.size,
+    usadoMb: +(bytesEmUso / 1048576).toFixed(1),
+    orcamentoMb: Math.round(SCORE_CACHE_BYTES / 1048576),
+    ocupacao: +(bytesEmUso / SCORE_CACHE_BYTES).toFixed(2),
+    ...contadores,
+  }
+}
+
 function fnv1a(str) {
   let h = 0x811c9dc5
   for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193) }
@@ -67,15 +141,21 @@ function scoredEngineData(key, clients, config, thresholds, monthly) {
   const eng = ENGINES[key]
   const cacheK = `${key}:${fnv1a(JSON.stringify(config))}:${fnv1a(JSON.stringify(thresholds || {}))}:${getVersion()}:${cohortFingerprint(clients)}`
   const hit = scoreCache.get(cacheK)
-  if (hit) return hit
+  if (hit) {
+    // LRU: reinserir move a chave para o fim da ordem do Map.
+    scoreCache.delete(cacheK)
+    scoreCache.set(cacheK, hit)
+    contadores.acertos++
+    return hit.entry
+  }
+  contadores.erros++
   // Miss: pontua a população inteira da engine (parte cara) e guarda.
   applyHealthThresholds(thresholds && typeof thresholds === 'object' ? thresholds : DEFAULT_HEALTH_THRESHOLDS)
   const population = clients.filter(eng.base)
   const cities = Array.from(new Set(population.map((c) => c.city).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'pt-BR'))
   const data = eng.wantsMonthly ? eng.build(population, config, monthly) : eng.build(population, config)
   const entry = { population, data, cities }
-  if (scoreCache.size >= SCORE_CACHE_LIMIT) scoreCache.delete(scoreCache.keys().next().value)
-  scoreCache.set(cacheK, entry)
+  guardar(cacheK, entry)
   return entry
 }
 
