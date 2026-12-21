@@ -13,7 +13,7 @@
 //
 //   OFFICIAL_CONFIG_PATH  caminho do JSON (default data/official-config.json).
 // ─────────────────────────────────────────────────────────────────────────
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -22,16 +22,52 @@ export const OFFICIAL_CONFIG_PATH = process.env.OFFICIAL_CONFIG_PATH
   ? resolve(process.env.OFFICIAL_CONFIG_PATH)
   : resolve(__dirname, '../data/official-config.json')
 
+// ─── Cache por mtime ──────────────────────────────────────────
+// Isto aqui era readFileSync + JSON.parse A CADA CHAMADA, e é chamado em toda
+// requisição que pontua (dashboard, as 7 engines, planos, previsão). Medido
+// com a config de produção: 20,9 ms e 2,3 MB de lixo por chamada — mais caro
+// do que calcular o dashboard inteiro com o cache de score quente (12 ms).
+// E o arquivo muda quando um admin publica: talvez uma vez por semana.
+//
+// A chave é mtime+tamanho do ARQUIVO, não um sinalizador em memória, porque a
+// `api` e o `etl` são processos separados que montam o mesmo volume: a API
+// publica a config, o ETL precisa enxergar na reavaliação da madrugada. Um
+// invalidate só interno valeria para quem gravou. Mesmo padrão do dataset.mjs.
+let cache = null
+let cacheChave = ''
+
+function esquecer() { cache = null; cacheChave = '' }
+
+// Congelar é de propósito: antes, cada chamada devolvia um objeto NOVO, e
+// mutar o retorno era inofensivo. Agora o objeto é compartilhado por todas as
+// requisições — uma mutação acidental mudaria a pontuação de todo mundo, em
+// silêncio. Congelado, vira TypeError na hora. Roda uma vez por troca de
+// arquivo, não por requisição.
+function congelar(v) {
+  if (v && typeof v === 'object' && !Object.isFrozen(v)) {
+    Object.freeze(v)
+    for (const k of Object.keys(v)) congelar(v[k])
+  }
+  return v
+}
+
 // Objeto oficial completo, ou null se ainda não gravado / inválido.
 export function getOfficialConfig() {
   try {
-    if (!existsSync(OFFICIAL_CONFIG_PATH)) return null
+    if (!existsSync(OFFICIAL_CONFIG_PATH)) { esquecer(); return null }
+    const st = statSync(OFFICIAL_CONFIG_PATH)
+    const chave = `${st.mtimeMs}:${st.size}`
+    if (cache && chave === cacheChave) return cache
     const raw = readFileSync(OFFICIAL_CONFIG_PATH, 'utf8').trim()
-    if (!raw) return null
+    if (!raw) { esquecer(); return null }
     const data = JSON.parse(raw)
-    return data && typeof data === 'object' ? data : null
+    if (!data || typeof data !== 'object') { esquecer(); return null }
+    cache = congelar(data)
+    cacheChave = chave
+    return cache
   } catch (e) {
     console.warn(`[official-config] não foi possível ler ${OFFICIAL_CONFIG_PATH}: ${e.message}`)
+    esquecer()
     return null
   }
 }
@@ -39,6 +75,11 @@ export function getOfficialConfig() {
 function writeAll(obj) {
   mkdirSync(dirname(OFFICIAL_CONFIG_PATH), { recursive: true })
   writeFileSync(OFFICIAL_CONFIG_PATH, JSON.stringify(obj, null, 2) + '\n', 'utf8')
+  // Não espera o mtime: duas gravações no MESMO milissegundo e com o mesmo
+  // tamanho dariam a mesma chave, e a leitura seguinte devolveria o conteúdo
+  // antigo. Quem grava esquece na hora; o mtime cobre o OUTRO processo, onde
+  // as gravações estão a segundos de distância (alguém publicando pela tela).
+  esquecer()
 }
 
 // ─── Merge por setor ───────────────────────────────────────────
