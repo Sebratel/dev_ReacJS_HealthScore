@@ -32,7 +32,10 @@ export interface SuggestionResult {
   riskCount: number
   lists: DynamicLists
   activeCount: number
+  /** Total de cancelados do período, telefonia incluída. */
   cancelledCount: number
+  /** Quantos desses são telefonia (tipo 19): contam no total, ficam fora do lift. */
+  cancelledPhoneCount?: number
   window: { from: string; to: string }
   materializedWindow: MaterializedWindow | null
   meta: SuggestionsMeta
