@@ -124,8 +124,15 @@ group by contract_number
 //      cliente.
 //   2. Equipe ATUAL do protocolo é de campo. Suporte - Atendimento (77% dos
 //      protocolos de manutenção, quase todos sem visita) fica fora.
-//   3. Fora da Equipe Field Service, serviço de suporte remoto
-//      ("Suporte Técnico …") não conta, mesmo em equipe de campo.
+//   3. Serviço (catálogo) de suporte remoto ("Suporte Técnico …") não conta
+//      em nenhuma equipe. Até 22/12/2026 a Equipe Field Service era exceção;
+//      conferido nos últimos 6 meses, o que caía lá era requisição de
+//      informação, correção de cadastro ou erro de abertura, sem reparo. Mesma
+//      leitura da dashboard de Manutenção: catálogo Suporte Técnico = resolvido
+//      sem ir a campo (fica para o módulo do Suporte).
+//   4. Catálogo Operações Corporativas só conta quando o protocolo foi
+//      agendado no campo (service_desk_slots), como o tipo corporativo na
+//      Instalação (22/12/2026).
 export const FIELD_MAINT_CODES = [
   'MNT.CLN.TEC.052', // TEC - Suporte técnico
   'MNT.CLN.TEC.134', // TEC-MANUT-ACESSO-CLI-INCIDENTE/PROBLEMA
@@ -169,7 +176,9 @@ export const INCIDENT_STATUS_CANCELLED = 8
 const FIELD_SCOPE_ALL_STATUS = `
   btrim(it.code) = any(${sqlList(FIELD_MAINT_CODES)})
   and btrim(tm.title) = any(${sqlList(FIELD_TEAMS)})
-  and not (btrim(tm.title) <> 'Equipe Field Service' and coalesce(cs.title, '') ilike 'Suporte T_cnico%')
+  and coalesce(cs.title, '') not ilike 'Suporte T_cnico%'
+  and (coalesce(cs.title, '') not ilike 'Opera__es Corporativas%'
+       or exists (select 1 from service_desk_slots sx where sx.pre_reserved_assignment_id = a.id))
 `
 const FIELD_SCOPE = `${FIELD_SCOPE_ALL_STATUS}
   and ai.incident_status_id is distinct from ${INCIDENT_STATUS_CANCELLED}
@@ -478,12 +487,22 @@ const INV_BASE = (extraWhere) => `
 // Espelha cohort.mjs. As colunas/joins são iguais para ativos e cancelados;
 // só o filtro de v_status muda ({{statusFilter}}). "Forma de pagamento" já usa
 // contract_types (migração de payment_forms).
+// Cidade/Bairro da coorte = endereço do CONTRATO (contracts.people_address_id →
+// people_addresses); sem endereço no contrato, o cadastro do cliente (people).
+// O endereço da conexão (authentication_contracts), que a base ativa usa, é
+// apagado no cancelamento; nos ativos, o do contrato coincide com ele em quase
+// todos os contratos (medido em 22/12/2026). Cidade e bairro vêm sempre da
+// MESMA fonte, para não misturar endereços.
+const COHORT_ADDRESS_COLUMNS = `case when pa.id is not null then pa.city else p.city end city,
+  case when pa.id is not null then pa.neighborhood else p.neighborhood end neighborhood`
+const COHORT_ADDRESS_JOIN = `left join people_addresses pa on pa.id = c.people_address_id`
+
 const COHORT_BASE_COLUMNS = `
   p.id client_id, p.name client_name, p.gender client_gender, p.birth_date client_birth,
   p2.name seller_name, p2.gender seller_gender, p2.birth_date seller_birth, p2.created seller_admitted,
   c.contract_number, c.created created_contract, c.cancellation_date, c.cancellation_motive,
   pf.title payment_form, sp.selling_price, sp.title plan_name,
-  p.city, p.neighborhood,
+  ${COHORT_ADDRESS_COLUMNS},
   -- C4/D7: só o TIPO de pessoa, nunca o documento (até 11 dígitos = PF, 12 a 14 = PJ)
   case when length(regexp_replace(coalesce(p.tx_id, ''), '\\D', '', 'g')) = 0 then null
        when length(regexp_replace(coalesce(p.tx_id, ''), '\\D', '', 'g')) <= 11 then 'pf'
@@ -496,6 +515,7 @@ left join service_products sp on sp.id = cst.service_product_id
 left join people p on p.id = c.client_id
 left join people p2 on p2.id = c.seller_1_id
 left join contract_types pf on pf.id = c.contract_type_id
+${COHORT_ADDRESS_JOIN}
 `
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -1399,11 +1419,12 @@ with uec as (
 select distinct on (c.id)
   c.contract_number, c.cancellation_date, c.created created_contract,
   uec.code cancellation_code, c.cancellation_motive,
-  sp.selling_price, p.city, p.neighborhood
+  sp.selling_price, ${COHORT_ADDRESS_COLUMNS}
 from contracts c
 left join contract_service_tags cst on cst.contract_id = c.id
 left join service_products sp on sp.id = cst.service_product_id
 left join people p on p.id = c.client_id
+${COHORT_ADDRESS_JOIN}
 left join uec on uec.contract_id = c.id and uec.rn = 1
 where c.v_status = 'Cancelado'
   and c.v_stage = 'Aprovado'
@@ -1422,7 +1443,7 @@ order by c.id, sp.selling_price desc nulls last
     id: 'Q_COH_CANCELLED_BASE', engine: 'cancelados', db: 'postgres',
     title: 'Coorte — base de CANCELADOS (janela)',
     description:
-      'Identidade/plano/endereço dos contratos cancelados na janela, restrita a CANCELAMENTO DE CLIENTE DE VERDADE. Três filtros, iguais aos do relatório de cancelamento já em uso: v_stage = Aprovado (contrato chegou a ser instalado), contract_type_id <> 19 (exclui Contrato Telefonia, que é outro produto) e último evento de cancelamento <> OTR.CAN.006 (contrato duplicado). Traz também o código do último evento, que é a classificação AUTORITATIVA do motivo — melhor que o texto livre de cancellation_motive. $1 = from, $2 = to (datas).',
+      'Contratos cancelados na janela, restrita a CANCELAMENTO DE CLIENTE DE VERDADE (regra de 22/12/2026): v_stage = Aprovado (chegou a ser instalado); telefonia ENTRA (segment = telefonia para Contrato Telefonia, tipo 19 — conta no total, mas o lift a deixa de fora, porque a base ativa só tem logins de internet); sem contrato duplicado (último evento OTR.CAN.006); sem venda de operação (FNC.CAN.020, a mesma regra da coorte mensal, CODIGOS_NAO_CHURN); sem rádio confirmado nas cidades da operação vendida (Triunfo, Nova Santa Rita, Brochier, Maratá): antena na alocação de patrimônio mais recente. Traz o código do último evento, classificação AUTORITATIVA do motivo. Cidade/Bairro pelo endereço do contrato (people_addresses), com o cadastro como reserva: o endereço da conexão some no cancelamento. Data = cancellation_date (não a do lançamento do evento). $1 = from, $2 = to (datas).',
     params: ['$1 = from', '$2 = to'],
     sql: `
 with ultimo_evento_cancelamento as (
@@ -1431,14 +1452,37 @@ with ultimo_evento_cancelamento as (
   from contract_events ce
   join contract_event_types cet on cet.id = ce.contract_event_type_id
   where cet.title ilike '%cancelamento%'
+),
+-- Rádio confirmado pelo equipamento: antena (nome começa com ANTENA, ou AIR GRID,
+-- AIRGRID, NANO LOCO, POWERBEAM — não usar '%ANTENA%', que pega ONU "4 ANTENAS")
+-- sem ONU, ou com a antena na alocação mais recente (maior assignment).
+radio_confirmado as (
+  select cst.contract_id
+  from patrimony_packing_list_items plis
+  join patrimony_packing_lists ppl on ppl.id = plis.patrimony_packing_list_id
+  join assignments a               on a.id = ppl.assignment_id
+  join assignment_incidents ai     on ai.assignment_id = a.id
+  join contract_service_tags cst   on cst.id = ai.contract_service_tag_id
+  join patrimonies pat             on pat.id = plis.patrimony_id
+  join contracts cr                on cr.id = cst.contract_id
+  where cr.v_status = 'Cancelado'
+    and cr.cancellation_date >= $1::date and cr.cancellation_date < ($2::date + 1)
+  group by cst.contract_id
+  having max(a.id) filter (where pat.title ilike 'ANTENA%'
+                              or pat.title ilike any (array['%AIR GRID%', '%AIRGRID%', '%NANO%LOCO%', '%POWERBEAM%']))
+         > coalesce(max(a.id) filter (where pat.title ilike '%ONU%'), 0)
 )
-select distinct on (c.id) ${COHORT_BASE_COLUMNS}, uec.code cancellation_code
+select distinct on (c.id) ${COHORT_BASE_COLUMNS}, uec.code cancellation_code,
+  case when c.contract_type_id = 19 then 'telefonia' else 'fibra' end segment
 ${COHORT_BASE_JOINS}
 left join ultimo_evento_cancelamento uec on uec.contract_id = c.id and uec.rn = 1
+left join radio_confirmado rc on rc.contract_id = c.id
 where c.v_status = 'Cancelado'
   and c.v_stage = 'Aprovado'
-  and c.contract_type_id <> 19
-  and uec.code is distinct from 'OTR.CAN.006'
+  and (uec.code is null or uec.code not in ('OTR.CAN.006', 'FNC.CAN.020'))
+  and not (rc.contract_id is not null
+           and lower(btrim(case when pa.id is not null then pa.city else p.city end))
+               in ('triunfo', 'nova santa rita', 'brochier', 'maratá'))
   and c.cancellation_date >= $1::date and c.cancellation_date < ($2::date + 1)
 order by c.id, sp.selling_price desc nulls last
 `,

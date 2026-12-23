@@ -56,6 +56,10 @@ export function baseRow(r) {
     personType: r.person_type === 'pf' || r.person_type === 'pj' ? r.person_type : undefined,
     city: r.city?.trim() || 'Não informado',
     neighborhood: r.neighborhood?.trim() || '(s/ bairro)',
+    // Segmento (22/12/2026): telefonia = Contrato Telefonia (tipo 19). Conta no
+    // total de cancelados, mas fica fora de toda comparação com a base ativa
+    // (lift, previsão, retiradas), que só tem logins de internet.
+    segment: r.segment === 'telefonia' ? 'telefonia' : 'fibra',
     // sinais (preenchidos abaixo)
     onTimeInvoices: 0, lateInvoices: 0, overdueInvoices: 0, totalInvoices: 0,
     renegotiations: 0, trustReleases: 0,
