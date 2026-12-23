@@ -101,7 +101,8 @@ if (!FORCE && newest && daysBetween(newest, asOf) < MIN_DAYS) {
 }
 
 const active = snap.clients || []
-const cancelled = snap.cancelledClients || []
+// Telefonia fica fora do histórico de score, como antes de entrar na coorte (22/12/2026).
+const cancelled = (snap.cancelledClients || []).filter((c) => c.segment !== 'telefonia')
 const monthly = snap.monthly || []
 
 const scoredActive = scoreAllClients(active, { configs: OFFICIAL_CONFIGS, monthly })

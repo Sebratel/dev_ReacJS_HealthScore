@@ -41,7 +41,17 @@ describe('escopo da Manutenção (M1)', () => {
       for (const code of FIELD_MAINT_CODES) expect(sql).toContain(`'${code}'`)
       expect(sql).toContain("'Equipe Field Service'")
       expect(sql).toMatch(/ilike 'Suporte T_cnico%'/)
+      // 22/12/2026: Suporte Técnico fora em qualquer equipe (sem exceção da Field Service)
+      expect(sql).not.toContain("btrim(tm.title) <> 'Equipe Field Service'")
       expect(sql).not.toMatch(/it\.active is true or cs\.title in/)
+    })
+  }
+
+  for (const id of ['Q_FIELD_IMPROD', 'Q_COH_FIELD_IMPROD', ...FIELD_IDS]) {
+    it(`${id}: Suporte Técnico fora em qualquer equipe; Operações Corporativas só com agenda de campo (22/12/2026)`, () => {
+      const sql = sqlOf(id).replace(/\s+/g, ' ')
+      expect(sql).toContain("and coalesce(cs.title, '') not ilike 'Suporte T_cnico%'")
+      expect(sql).toContain("(coalesce(cs.title, '') not ilike 'Opera__es Corporativas%' or exists (select 1 from service_desk_slots sx where sx.pre_reserved_assignment_id = a.id))")
     })
   }
 

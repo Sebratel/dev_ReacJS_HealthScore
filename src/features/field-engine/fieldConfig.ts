@@ -66,7 +66,7 @@ export const DEFAULT_FIELD_CONFIG: FieldEngineConfig = {
   indicators: {
     protocolCount: {
       key: 'protocolCount', label: 'Protocolos por mês', dynamic: false, mode: 'manual',
-      description: 'Pontuação por faixa de protocolos de reparo por mês de exposição (protocolos ÷ meses desde 01/01/2026 ou desde o contrato, se mais novo; mínimo 1 mês). Cliente novo com protocolo pesa mais. Contam só reparos feitos pela equipe de campo. Ficam fora: suporte remoto, prevenção, instalação, protocolos cancelados e protocolos de outras áreas (lista de tipos e equipes em scripts/queries/registry.mjs).',
+      description: 'Pontuação por faixa de protocolos de reparo por mês de exposição (protocolos ÷ meses desde 01/01/2026 ou desde o contrato, se mais novo; mínimo 1 mês). Cliente novo com protocolo pesa mais. Contam só reparos feitos pela equipe de campo. Ficam fora: suporte remoto (catálogo Suporte Técnico, em qualquer equipe), Operações Corporativas sem agendamento de campo, prevenção, instalação, protocolos cancelados e protocolos de outras áreas (lista de tipos e equipes em scripts/queries/registry.mjs).',
       indices: rangeIndices(PROTOCOL_RANGES),
       query: 'SELECT count(distinct a.id) FROM assignments a ... WHERE tipo em FIELD_MAINT_CODES AND equipe em FIELD_TEAMS AND contract = :contractId; ÷ max(meses de exposição, 1)',
     },

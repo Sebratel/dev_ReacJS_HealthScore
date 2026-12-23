@@ -760,7 +760,9 @@ try {
       c.wdRecovered = e ? e.retrieved > 0 : false
       c.wdTechnicians = e ? [...e.technicians] : []
       c.wdLastDate = e ? e.lastDate : null
-      if (!e) continue
+      // Telefonia fica fora dos indicadores de retirada, como antes de entrar na
+      // coorte (22/12/2026): o "% com retirada" segue sobre os de internet.
+      if (!e || c.segment === 'telefonia') continue
       withWithdrawal++
       visitsSum += e.visits
       if (e.retrieved > 0) recovered++
@@ -781,7 +783,7 @@ try {
     // Agregados do período inteiro (default da tela antes de filtrar). window =
     // janela da coorte de cancelados; cancelledTotal = denominador do "% com retirada".
     withdrawals.cancellation = {
-      cancelledTotal: cancelledClients.length,
+      cancelledTotal: cancelledClients.filter((c) => c.segment !== 'telefonia').length,
       withWithdrawal,
       recovered,
       notRecovered,

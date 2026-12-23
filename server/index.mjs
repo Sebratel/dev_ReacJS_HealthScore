@@ -163,7 +163,9 @@ app.get('/api/withdrawals', requireAuth(), (_req, res) => {
 app.post('/api/churn-forecast', requireAuth(), (req, res) => {
   const active = getClients()
   if (!active.length) return res.status(503).json({ error: 'Base ainda não materializada no backend (snapshot ausente).' })
-  const cancelled = getCancelledClients()
+  // Telefonia (segment) conta no total de cancelados, mas a previsão compara
+  // com a base ativa, que só tem logins de internet: fica de fora (22/12/2026).
+  const cancelled = getCancelledClients().filter((c) => c.segment !== 'telefonia')
   if (!cancelled.length) return res.status(503).json({ error: 'Coorte de cancelados ainda não materializada — a previsão depende dela.' })
   try {
     const b = req.body || {}
@@ -377,7 +379,11 @@ app.get('/api/cancellation-suggestions', requireAuth(), (req, res) => {
   let payload = suggCache.get(key)
   if (!payload) {
     try {
-      const cancelled = cancelledAll.filter((c) => c.cancellationDate && c.cancellationDate >= from && c.cancellationDate <= to)
+      const cancelledAllInWindow = cancelledAll.filter((c) => c.cancellationDate && c.cancellationDate >= from && c.cancellationDate <= to)
+      // Telefonia (Contrato Telefonia, tipo 19) entra no TOTAL de cancelados do
+      // período, mas não no lift: a base ativa só tem logins de internet, e um
+      // contrato só de telefonia nunca teria par entre os ativos (22/12/2026).
+      const cancelled = cancelledAllInWindow.filter((c) => c.segment !== 'telefonia')
       const lists = deriveLists([...active, ...cancelled])
       // Rede entra quando há sinal de rede (infra OU massiva) nos DOIS grupos
       // (ativos e cancelados). A infra cobre a base toda; os índices de massiva
@@ -389,7 +395,9 @@ app.get('/api/cancellation-suggestions', requireAuth(), (req, res) => {
       payload = {
         groups: result.groups, indicatorCount: result.indicatorCount, indexCount: result.indexCount, riskCount: result.riskCount,
         lists,
-        activeCount: active.length, cancelledCount: cancelled.length,
+        activeCount: active.length,
+        cancelledCount: cancelledAllInWindow.length,
+        cancelledPhoneCount: cancelledAllInWindow.length - cancelled.length,
         window: { from, to }, materializedWindow: cw,
         meta: datasetStatus(),
       }
