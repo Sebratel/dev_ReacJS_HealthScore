@@ -485,6 +485,10 @@ export interface RealClient {
   saleChannel?: string
   /** C4: 'pf' | 'pj' — derivado do nº de dígitos do CPF/CNPJ na carga; o documento não vai ao snapshot. */
   personType?: 'pf' | 'pj'
+  /** Cliente da Sebratel Empresas (insígnia). Filtro de Empresa. */
+  corp?: boolean
+  /** Classificação do cliente para o filtro de Segmento. */
+  clientSegment?: 'fibra' | 'telefonia' | 'ambos'
   paymentForm: string
   city: string
   neighborhood: string

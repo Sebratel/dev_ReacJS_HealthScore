@@ -1,3 +1,4 @@
+import { hasSegmentation } from '@/utils/segmentation'
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Activity, AlertTriangle, DollarSign, Users, Gauge as GaugeIcon, ChevronRight, Brain, Loader2, Lock, RefreshCw, ListFilter, ClipboardCheck, Eye, EyeOff } from 'lucide-react'
@@ -16,7 +17,7 @@ import { coverageLabelFromMeta } from '@/features/engines/engineApi'
 import { fetchDashboard, ApiError, type DashboardResponse } from './dashboardApi'
 import type { HealthClassification } from '@/types'
 import ScoreTimeline from '@/features/score-history/ScoreTimeline'
-import { ContractFilters, type ContractFilterState } from '@/components/ui/ContractFilters'
+import { ContractFilters, EMPTY_FILTERS, type ContractFilterState } from '@/components/ui/ContractFilters'
 import { WorstHealthModal } from './WorstHealthModal'
 
 const DIST_ORDER: HealthClassification[] = ['critical', 'high_risk', 'attention', 'healthy', 'excellent']
@@ -118,7 +119,7 @@ export default function DashboardPage() {
   // Filtro de cliente/contrato/cidade — mesmo componente das demais telas.
   // Escopa a lista de "Maior Risco" (KPIs/resumos seguem globais). Nome/contrato
   // com debounce (350ms); cidade é seleção, aplica na hora.
-  const [filters, setFilters] = useState<ContractFilterState>({ contract: '', name: '', city: '' })
+  const [filters, setFilters] = useState<ContractFilterState>(EMPTY_FILTERS)
   const [debounced, setDebounced] = useState({ contract: '', name: '' })
   useEffect(() => {
     const t = setTimeout(() => setDebounced({ contract: filters.contract, name: filters.name }), 350)
@@ -137,15 +138,15 @@ export default function DashboardPage() {
     setLoading(true)
     const configs = { financial: financialConfig, commercial: commercialConfig, connection: connectionConfig, network: networkConfig, field: fieldConfig, installation: installationConfig, relationship: relationshipConfig }
     // Ao filtrar, sobe o topN para trazer todos os resultados do filtro (não só o top 8).
-    fetchDashboard({ configs, thresholds, name: debounced.name, contract: debounced.contract, city: filters.city, topN: hasFilter ? 50 : 8, ocultarEmPlano })
+    fetchDashboard({ configs, thresholds, name: debounced.name, contract: debounced.contract, city: filters.city, billing: filters.billing, company: filters.company, segment: filters.segment, person: filters.person, topN: hasFilter ? 50 : 8, ocultarEmPlano })
       .then((d) => { if (alive) { setData(d); setError(null) } })
       .catch((e) => { if (alive) setError(e instanceof ApiError ? e : new ApiError(0, 'Erro inesperado.')) })
       .finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
-  }, [financialConfig, commercialConfig, connectionConfig, networkConfig, fieldConfig, installationConfig, relationshipConfig, thresholds, reloadKey, debounced, filters.city, hasFilter, ocultarEmPlano])
+  }, [financialConfig, commercialConfig, connectionConfig, networkConfig, fieldConfig, installationConfig, relationshipConfig, thresholds, reloadKey, debounced, filters.city, filters.billing, filters.company, filters.segment, filters.person, hasFilter, ocultarEmPlano])
 
   const compData = useMemo(
-    () => (data ? data.summaries.map((e) => ({ name: e.label, score: e.avgHealthScore })).sort((a, b) => a.score - b.score) : []),
+    () => (data ? data.summaries.filter((e) => e.analyzed > 0).map((e) => ({ name: e.label, score: e.avgHealthScore })).sort((a, b) => a.score - b.score) : []),
     [data],
   )
 
@@ -169,9 +170,11 @@ export default function DashboardPage() {
   }
   if (!data) return null
 
-  const totals = data.meta.totals
+  // Com filtro de segmentação, os KPIs são do recorte.
+  const totals = data.totals ?? data.meta.totals
   const globalHealth = data.globalHealth
-  const enginesAtRisk = data.summaries.filter((e) => e.avgHealthScore < 60).length
+  const scoredEngines = data.summaries.filter((e) => e.analyzed > 0)
+  const enginesAtRisk = scoredEngines.filter((e) => e.avgHealthScore < 60).length
   const rk = data.ranking
 
   return (
@@ -221,12 +224,15 @@ export default function DashboardPage() {
             cancela 1 precisa aparecer como 1 saída, não como nada. */}
         <KpiCard label="Contratos Ativos" value={(totals?.contracts ?? 0).toLocaleString('pt-BR')} subtitle={`Ticket médio ${formatCurrency((totals?.mrr ?? 0) / Math.max(1, totals?.contracts ?? 0))}`} icon={<Users size={14} />} variant="brand" />
         <KpiCard label="MRR (Base Ativa)" value={formatCurrency(totals?.mrr ?? 0)} subtitle="Receita recorrente mensal" icon={<DollarSign size={14} />} variant="success" iconColor="text-risk-low" />
-        <KpiCard label="Health Score Global" value={`${globalHealth}/100`} subtitle="Média dos 7 módulos" icon={<Activity size={14} />} variant={globalHealth < 50 ? 'danger' : globalHealth < 70 ? 'warning' : 'success'} iconColor={globalHealth < 50 ? 'text-risk-critical' : 'text-risk-low'} />
+        <KpiCard label="Health Score Global" value={`${globalHealth}/100`} subtitle={scoredEngines.length === data.summaries.length ? `Média dos ${data.summaries.length} módulos` : `Média dos ${scoredEngines.length} módulos com contratos no filtro`} icon={<Activity size={14} />} variant={globalHealth < 50 ? 'danger' : globalHealth < 70 ? 'warning' : 'success'} iconColor={globalHealth < 50 ? 'text-risk-critical' : 'text-risk-low'} />
         <KpiCard label="Contratos em Risco" value={rk.atRiskCount.toLocaleString('pt-BR')} subtitle={`Receita em risco: ${formatCurrency(rk.revenueAtRiskMonthly)}/mês`} hint={RECEITA_RISCO_DEF} icon={<AlertTriangle size={14} />} variant="danger" iconColor="text-risk-critical" />
       </div>
 
       {/* Assertividade — a plataforma acerta? Fica na primeira dobra de
           propósito: é o número que a operação abre para ver. */}
+      {hasSegmentation(filters) && (
+        <p className="text-[11px] text-on-surface-variant -mb-3">O quadro de assertividade abaixo é calculado sobre a base inteira e não segue os filtros.</p>
+      )}
       <MonthlyCohortCard />
 
       {/* Resumo por engine */}
@@ -244,6 +250,9 @@ export default function DashboardPage() {
                   <span className="text-xs font-bold text-on-surface">{e.label}</span>
                   <ChevronRight size={13} className="text-on-surface-variant/90 group-hover:text-primary transition-colors" />
                 </div>
+                {e.analyzed === 0 ? (
+                  <p className="text-[11px] text-on-surface-variant py-6">Nenhum contrato deste módulo no filtro.</p>
+                ) : (<>
                 <div className="flex items-center gap-3">
                   <HealthGauge score={Math.round(e.avgHealthScore)} size={72} showLabel={false} />
                   <div className="flex-1 min-w-0">
@@ -256,6 +265,7 @@ export default function DashboardPage() {
                   </div>
                 </div>
                 <div className="mt-3"><DistBar dist={e.distribution} total={e.analyzed} /></div>
+                </>)}
               </button>
             )
           })}
@@ -263,7 +273,7 @@ export default function DashboardPage() {
           <div className="bg-gradient-to-br from-primary/10 to-secondary/10 border border-primary/25 rounded-2xl p-4 flex flex-col items-center justify-center">
             <p className="text-[10px] text-on-surface/70 uppercase tracking-widest mb-1">Health Global</p>
             <HealthGauge score={globalHealth} size={96} />
-            <p className="text-[10px] text-on-surface-variant mt-1">{enginesAtRisk} de {data.summaries.length} módulos abaixo de 60</p>
+            <p className="text-[10px] text-on-surface-variant mt-1">{enginesAtRisk} de {scoredEngines.length} módulos abaixo de 60</p>
           </div>
         </div>
       </div>

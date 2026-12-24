@@ -62,7 +62,7 @@ describe('escopo da Manutenção (M1)', () => {
   })
 })
 
-// 10/12/2026: na Instalação conta o que vai a campo — telefonia fora; tipo
+// 23/12/2026: na Instalação a telefonia passou a contar; tipo
 // corporativo só quando agendado no campo.
 import { INST_PHONE_CODES } from '../scripts/queries/registry.mjs'
 describe('escopo da Instalação (10/12/2026)', () => {
@@ -70,9 +70,9 @@ describe('escopo da Instalação (10/12/2026)', () => {
     expect(INST_PHONE_CODES).toEqual(['ATV.CLN.TEC.011', 'ATV.CLN.TEC.013', 'ATV.CLN.TEC.024'])
   })
   for (const id of ['Q_INST_PROT', 'Q_INST_SCHED', 'Q_INST_IMPROD', 'Q_INST_JOURNEY', 'Q_COH_INST_PROT', 'Q_COH_INST_SCHED', 'Q_COH_INST_IMPROD', 'Q_COH_INST_JOURNEY']) {
-    it(`${id} tira telefonia e exige agenda de campo para o tipo corporativo`, () => {
+    it(`${id} conta telefonia e exige agenda de campo para o tipo corporativo`, () => {
       const sql = sqlOf(id).replace(/\s+/g, ' ')
-      expect(sql).toContain("btrim(it.code) <> all(array['ATV.CLN.TEC.011', 'ATV.CLN.TEC.013', 'ATV.CLN.TEC.024'])")
+      expect(sql).toContain("btrim(it.code) = any(array['ATV.CLN.TEC.011', 'ATV.CLN.TEC.013', 'ATV.CLN.TEC.024'])")
       expect(sql).toContain("not (it.code ilike '%CORP%' or it.title ilike '%CORP%' or it.code like 'ATV.EMP%')")
       expect(sql).toContain('exists (select 1 from service_desk_slots sx where sx.pre_reserved_assignment_id = a.id)')
     })

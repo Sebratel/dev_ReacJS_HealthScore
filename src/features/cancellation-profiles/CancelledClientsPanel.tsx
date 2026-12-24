@@ -1,3 +1,5 @@
+import { SegmentationSelects } from '@/components/ui/ContractFilters'
+import { EMPTY_SEGMENTATION, hasSegmentation, type SegmentationFilters } from '@/utils/segmentation'
 import { useEffect, useMemo, useState } from 'react'
 import {
   UserMinus, Search, FileText, MapPin, X, ChevronDown, ChevronUp,
@@ -185,6 +187,7 @@ export default function CancelledClientsPanel() {
   const [name, setName] = useState('')
   const [city, setCity] = useState('')
   const [motive, setMotive] = useState('')
+  const [seg, setSeg] = useState<SegmentationFilters>(EMPTY_SEGMENTATION)
   const [page, setPage] = useState(0)
   const [state, setState] = useState<LoadState>({ status: 'loading' })
   // Mantém a última lista de cidades/motivos — não pisca durante o loading.
@@ -197,21 +200,21 @@ export default function CancelledClientsPanel() {
     const t = setTimeout(() => setDebounced({ contract, name }), 400)
     return () => clearTimeout(t)
   }, [contract, name])
-  useEffect(() => { setPage(0) }, [debounced, city, motive])
+  useEffect(() => { setPage(0) }, [debounced, city, motive, seg])
 
   useEffect(() => {
     let alive = true
     setState((s) => (s.status === 'ready' ? s : { status: 'loading' }))
-    fetchCancelledClients({ contract: debounced.contract, name: debounced.name, city, motive, page, pageSize: PAGE_SIZE })
-      .then((data) => { if (!alive) return; setState({ status: 'ready', data }); setCities(data.cities); if (data.motives?.length) setMotives(data.motives) })
+    fetchCancelledClients({ contract: debounced.contract, name: debounced.name, city, motive, ...seg, page, pageSize: PAGE_SIZE })
+      .then((data) => { if (!alive) return; setState({ status: 'ready', data }); setCities(data.cities); setMotives(data.motives ?? []) })
       .catch((e) => { if (!alive) return; setState({ status: 'error', error: e instanceof ApiError ? e : new ApiError(0, 'Erro inesperado.') }) })
     return () => { alive = false }
-  }, [debounced, city, motive, page])
+  }, [debounced, city, motive, seg, page])
 
   const data = state.status === 'ready' ? state.data : null
   const totalPages = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1
-  const hasFilter = !!(contract || name || city || motive)
-  const clearFilters = () => { setContract(''); setName(''); setCity(''); setMotive('') }
+  const hasFilter = !!(contract || name || city || motive) || hasSegmentation(seg)
+  const clearFilters = () => { setContract(''); setName(''); setCity(''); setMotive(''); setSeg(EMPTY_SEGMENTATION) }
 
   const totalMotive = useMemo(() => motives.reduce((a, m) => a + m.count, 0), [motives])
   const hasMotives = motives.length > 0 && !(motives.length === 1 && motives[0].value === 'Não informado')
@@ -279,6 +282,7 @@ export default function CancelledClientsPanel() {
             {cities.map((ct) => <option key={ct} value={ct}>{ct}</option>)}
           </select>
         </div>
+        <SegmentationSelects value={seg} onChange={(p) => setSeg((v) => ({ ...v, ...p }))} />
         {hasFilter && (
           <button onClick={clearFilters} className="flex items-center gap-1 text-[11px] text-on-surface/70 hover:text-on-surface px-2 h-8 rounded-lg border border-outline hover:border-outline-strong transition-all">
             <X size={12} /> Limpar

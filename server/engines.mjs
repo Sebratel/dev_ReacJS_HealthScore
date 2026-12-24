@@ -16,6 +16,7 @@ import { buildFieldEngineData } from '../src/features/field-engine/fieldEngine.t
 import { buildInstallationEngineData } from '../src/features/installation-engine/installationEngine.ts'
 import { buildRelationshipEngineData } from '../src/features/relationship-engine/relationshipEngine.ts'
 import { applyHealthThresholds, DEFAULT_HEALTH_THRESHOLDS, scoreToHealthClass } from '../src/utils/health.ts'
+import { applySegmentation, hasSegmentation, parseSegmentation, segmentationKey } from '../src/utils/segmentation.ts'
 import { getVersion } from './dataset.mjs'
 
 const ENGINES = {
@@ -137,9 +138,11 @@ function cohortFingerprint(clients) {
   return fnv1a(acc)
 }
 
-function scoredEngineData(key, clients, config, thresholds, monthly) {
+// `seg` recorta a base ANTES de pontuar: médias, distribuição e receita em risco
+// passam a ser do recorte.
+function scoredEngineData(key, clients, config, thresholds, monthly, seg = parseSegmentation()) {
   const eng = ENGINES[key]
-  const cacheK = `${key}:${fnv1a(JSON.stringify(config))}:${fnv1a(JSON.stringify(thresholds || {}))}:${getVersion()}:${cohortFingerprint(clients)}`
+  const cacheK = `${key}:${fnv1a(JSON.stringify(config))}:${fnv1a(JSON.stringify(thresholds || {}))}:${getVersion()}:${cohortFingerprint(clients)}:${segmentationKey(seg)}`
   const hit = scoreCache.get(cacheK)
   if (hit) {
     // LRU: reinserir move a chave para o fim da ordem do Map.
@@ -151,9 +154,10 @@ function scoredEngineData(key, clients, config, thresholds, monthly) {
   contadores.erros++
   // Miss: pontua a população inteira da engine (parte cara) e guarda.
   applyHealthThresholds(thresholds && typeof thresholds === 'object' ? thresholds : DEFAULT_HEALTH_THRESHOLDS)
-  const population = clients.filter(eng.base)
+  const population = applySegmentation(clients, seg).filter(eng.base)
   const cities = Array.from(new Set(population.map((c) => c.city).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'pt-BR'))
-  const data = eng.wantsMonthly ? eng.build(population, config, monthly) : eng.build(population, config)
+  // A série mensal é da base inteira e não se recorta: com filtro, sai vazia.
+  const data = eng.wantsMonthly ? eng.build(population, config, hasSegmentation(seg) ? [] : monthly) : eng.build(population, config)
   const entry = { population, data, cities }
   guardar(cacheK, entry)
   return entry
@@ -183,7 +187,7 @@ export function runEngine(key, opts = {}) {
   if (!opts.config || typeof opts.config !== 'object') throw new Error('Campo "config" (objeto) é obrigatório.')
 
   // Pontua a população inteira (do cache) — filtros/paginação vêm depois.
-  const { population, data, cities } = scoredEngineData(key, opts.clients || [], opts.config, opts.thresholds, opts.monthly || [])
+  const { population, data, cities } = scoredEngineData(key, opts.clients || [], opts.config, opts.thresholds, opts.monthly || [], parseSegmentation(opts))
 
   // Filtros da requisição (mesmo shape do ContractFilters) sobre a POPULAÇÃO →
   // conjunto de ids permitidos; aplicado nos scores já pontuados (barato).
@@ -268,6 +272,7 @@ export function runEngine(key, opts = {}) {
   return {
     aggregates, distribution, cities, scores: pageScores, total, analyzed,
     populationTotal: population.length, page, pageSize, emPlanoCount, hiddenByPlan,
+    filteredContracts: hasSegmentation(parseSegmentation(opts)) ? applySegmentation(opts.clients || [], parseSegmentation(opts)).length : null,
   }
 }
 
@@ -277,13 +282,14 @@ export function runEngine(key, opts = {}) {
 // com a config oficial. Reaproveita o cache de scoredEngineData.
 export function scoreAllClients(clients, opts = {}) {
   const { configs = {}, thresholds, monthly = [] } = opts
+  const seg = parseSegmentation(opts.segmentation)
   applyHealthThresholds(thresholds && typeof thresholds === 'object' ? thresholds : DEFAULT_HEALTH_THRESHOLDS)
 
   const byClient = new Map()
   for (const key of ENGINE_KEYS) {
     const cfg = configs[key]
     if (!cfg) continue
-    const { data } = scoredEngineData(key, clients, cfg, thresholds, monthly)
+    const { data } = scoredEngineData(key, clients, cfg, thresholds, monthly, seg)
     for (const s of data.scores) {
       let e = byClient.get(s.customerId)
       if (!e) { e = { customerId: s.customerId, sum: 0, count: 0, byEngine: {} }; byClient.set(s.customerId, e) }
@@ -338,11 +344,13 @@ export function runDashboard(clients, opts = {}) {
 
   const summaries = []
   const byClient = new Map()
+  const seg = parseSegmentation(opts)
+  const base = applySegmentation(clients, seg)
 
   for (const key of ENGINE_KEYS) {
     const cfg = configs[key]
     if (!cfg) continue // sem config para a engine → pula
-    const { data } = scoredEngineData(key, clients, cfg, thresholds, monthly) // reusa o cache
+    const { data } = scoredEngineData(key, clients, cfg, thresholds, monthly, seg) // reusa o cache
 
     const distribution = { excellent: 0, healthy: 0, attention: 0, high_risk: 0, critical: 0 }
     for (const s of data.scores) distribution[s.classification]++
@@ -402,10 +410,10 @@ export function runDashboard(clients, opts = {}) {
   }
 
   const baseCounts = {
-    cancelThreats: clients.filter((c) => c.relCancelThreats > 0).length,
-    overdueClients: clients.filter((c) => c.lateInvoices + c.overdueInvoices > 0).length,
-    slaLateClients: clients.filter((c) => c.slaLateCount > 0).length,
-    massiveClients: clients.filter((c) => c.netMassiveCount > 0).length,
+    cancelThreats: base.filter((c) => c.relCancelThreats > 0).length,
+    overdueClients: base.filter((c) => c.lateInvoices + c.overdueInvoices > 0).length,
+    slaLateClients: base.filter((c) => c.slaLateCount > 0).length,
+    massiveClients: base.filter((c) => c.netMassiveCount > 0).length,
   }
 
   // Filtros (nome/contrato/cidade/classificação) escopam a lista visível — não os KPIs.
@@ -442,12 +450,17 @@ export function runDashboard(clients, opts = {}) {
     return { metric: sm.label, value: vals.length ? Math.round(vals.reduce((a, v) => a + v, 0) / vals.length) : 0 }
   })
 
-  const globalHealth = summaries.length ? Math.round(summaries.reduce((a, s) => a + s.avgHealthScore, 0) / summaries.length) : 0
-  const cities = Array.from(new Set(clients.map((c) => c.city).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'pt-BR'))
+  // Módulo sem contrato no recorte (ex.: Financeiro com "Não faturado") não entra
+  // na média: o score 0 dele é ausência de dado, não risco.
+  const scored = summaries.filter((s) => s.analyzed > 0)
+  const globalHealth = scored.length ? Math.round(scored.reduce((a, s) => a + s.avgHealthScore, 0) / scored.length) : 0
+  const cities = Array.from(new Set(base.map((c) => c.city).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'pt-BR'))
 
   return {
     summaries, globalHealth,
     ranking: { ...stats, visibleTotal: visible.length, hiddenByPlan, top: topWithSignals, radar },
     baseCounts, cities,
+    // Totais do recorte; sem filtro a tela segue com os da carga.
+    totals: hasSegmentation(seg) ? { contracts: base.length, mrr: base.reduce((a, c) => a + (c.monthlyValue || 0), 0) } : null,
   }
 }

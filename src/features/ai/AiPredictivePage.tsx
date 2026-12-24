@@ -8,7 +8,7 @@ import { useChartTokens } from '@/hooks/useChartTokens'
 import { Card, CardHeader } from '@/components/ui/Card'
 import { KpiCard } from '@/components/ui/KpiCard'
 import { RECEITA_RISCO_ANUAL_DEF } from '@/features/dashboard/revenueAtRisk'
-import { ContractFilters, type ContractFilterState } from '@/components/ui/ContractFilters'
+import { ContractFilters, EMPTY_FILTERS, type ContractFilterState } from '@/components/ui/ContractFilters'
 import { formatCurrency, cn } from '@/utils/cn'
 import { useAppStore } from '@/store/appStore'
 import { fetchDashboard, ApiError, type DashboardResponse, type RankedClient } from '@/features/dashboard/dashboardApi'
@@ -71,7 +71,7 @@ export default function AiPredictivePage() {
   const thresholds = useAppStore((s) => s.healthThresholds)
   const criticalThreshold = thresholds.high_risk
 
-  const [filters, setFilters] = useState<ContractFilterState>({ contract: '', name: '', city: '' })
+  const [filters, setFilters] = useState<ContractFilterState>(EMPTY_FILTERS)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [modelRunning, setModelRunning] = useState(false)
   const [modelDone, setModelDone] = useState(false)
@@ -86,13 +86,13 @@ export default function AiPredictivePage() {
     setLoading(true)
     const configs = { financial: financialConfig, commercial: commercialConfig, connection: connectionConfig, network: networkConfig, field: fieldConfig, installation: installationConfig, relationship: relationshipConfig }
     const timer = setTimeout(() => {
-      fetchDashboard({ configs, thresholds, name: filters.name, contract: filters.contract, city: filters.city, topN: 12 })
+      fetchDashboard({ configs, thresholds, name: filters.name, contract: filters.contract, city: filters.city, billing: filters.billing, company: filters.company, segment: filters.segment, person: filters.person, topN: 12 })
         .then((d) => { if (alive) { setData(d); setError(null) } })
         .catch((e) => { if (alive) setError(e instanceof ApiError ? e : new ApiError(0, 'Erro inesperado.')) })
         .finally(() => { if (alive) setLoading(false) })
     }, 300)
     return () => { alive = false; clearTimeout(timer) }
-  }, [financialConfig, commercialConfig, connectionConfig, networkConfig, fieldConfig, installationConfig, relationshipConfig, thresholds, filters.name, filters.contract, filters.city, reloadKey])
+  }, [financialConfig, commercialConfig, connectionConfig, networkConfig, fieldConfig, installationConfig, relationshipConfig, thresholds, filters.name, filters.contract, filters.city, filters.billing, filters.company, filters.segment, filters.person, reloadKey])
 
   const monthlyData = useMemo(() => (data?.monthly ?? []).map((m) => ({ month: m.month, 'No prazo': m.onTime, 'Em atraso': m.late, 'Em aberto': m.overdue })), [data])
 

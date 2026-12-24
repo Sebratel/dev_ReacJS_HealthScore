@@ -1,6 +1,7 @@
 // Cliente do endpoint /api/dashboard — roda as 7 engines + ranking combinado no
 // backend (config/limiares do usuário viajam na requisição). Substitui o cálculo
 // client-side (useEngineSummaries + buildClientRiskRanking).
+import type { SegmentationFilters } from '@/utils/segmentation'
 import type { HealthClassification } from '@/types'
 import { apiFetch } from '@/lib/apiClient'
 import { pruneEngineConfigs } from '@/lib/pruneConfig'
@@ -69,13 +70,15 @@ export interface DashboardResponse {
   }
   baseCounts: { cancelThreats: number; overdueClients: number; slaLateClients: number; massiveClients: number }
   cities: string[]
+  /** Totais do recorte dos filtros; null sem filtro. */
+  totals?: { contracts: number; mrr: number } | null
   /** Estado do módulo de Planos. `disponivel: false` = banco fora; nada quebra. */
   planos: { disponivel: boolean; total: number; porSetor: Record<string, number> }
   meta: EngineMeta
   monthly: { month: string; onTime: number; late: number; overdue: number }[]
 }
 
-export interface DashboardParams {
+export interface DashboardParams extends Partial<SegmentationFilters> {
   configs: Record<string, unknown>
   thresholds: unknown
   name?: string

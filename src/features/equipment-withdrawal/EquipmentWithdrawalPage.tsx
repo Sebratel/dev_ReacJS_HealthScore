@@ -1,3 +1,5 @@
+import { SegmentationSelects } from '@/components/ui/ContractFilters'
+import { EMPTY_SEGMENTATION, type SegmentationFilters } from '@/utils/segmentation'
 import { useEffect, useMemo, useState } from 'react'
 import {
   Truck, PackageCheck, PackageX, Repeat, Users, UserMinus, UserCheck, Loader2,
@@ -261,16 +263,17 @@ export default function EquipmentWithdrawalPage() {
   const [presetKey, setPresetKey] = useState<PeriodKey>('all')
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
+  const [seg, setSeg] = useState<SegmentationFilters>(EMPTY_SEGMENTATION)
   const [reloadKey, setReloadKey] = useState(0)
 
   useEffect(() => {
     let alive = true
     setState({ status: 'loading' })
-    fetchWithdrawalDetail()
+    fetchWithdrawalDetail(seg)
       .then((detail) => { if (alive) setState({ status: 'ready', detail }) })
       .catch((e) => { if (alive) setState({ status: 'error', msg: e instanceof ApiError ? e.message : 'Erro inesperado.' }) })
     return () => { alive = false }
-  }, [reloadKey])
+  }, [reloadKey, seg])
 
   const applyPreset = (k: PeriodKey) => {
     setPresetKey(k)
@@ -323,6 +326,9 @@ export default function EquipmentWithdrawalPage() {
           onFrom={(v) => { setPresetKey('custom'); setFrom(v) }}
           onTo={(v) => { setPresetKey('custom'); setTo(v) }}
         />
+      </div>
+      <div className="flex items-center gap-2 flex-wrap">
+        <SegmentationSelects value={seg} onChange={(p) => setSeg((v) => ({ ...v, ...p }))} />
       </div>
     </div>
   )
@@ -442,7 +448,7 @@ export default function EquipmentWithdrawalPage() {
           </div>
 
           {/* Retiradas × Cancelamentos (pessoas, filtradas pelo período) */}
-          <CancelledWithdrawalSection people={filteredPeople} cancelledTotal={cc?.cancelledTotal ?? 0} windowLabel={windowLabel} />
+          <CancelledWithdrawalSection people={filteredPeople} cancelledTotal={detail?.cancelledTotal ?? cc?.cancelledTotal ?? 0} windowLabel={windowLabel} />
         </>
       )}
 

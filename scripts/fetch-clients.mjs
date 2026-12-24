@@ -32,6 +32,7 @@ import { computeJourneys, umovSalesSince } from './sla/journey.mjs'
 import { applyPonRelative, PON_MIN_PEERS } from './conn/ponRelative.mjs'
 import { applyNetworkRows } from './net/networkJoin.mjs'
 import { saleChannelKey, personTypeOf } from '../src/features/commercial-engine/commercialConfig.ts'
+import { isCorpInsignia, clientSegmentOf } from '../src/utils/segmentation.ts'
 import { loadUmovIndex, createUmovMatcher } from './sla/umov.mjs'
 import {
   TRUST_EVENTUAL, TRUST_RECORRENTE, RENEG_EVENTUAL, RENEG_RECORRENTE,
@@ -65,6 +66,7 @@ function distinctFromClients(clients, pick) {
 
 // SQL efetivo de cada query (override do usuário ?? default), do registro
 // central. {{sampleClause}} é resolvido conforme amostra/base completa.
+const EFFECTIVE = buildEffectiveQueries({ full: FULL })
 const {
   Q_TOTALS, Q_BY_CITY, Q_PAYFORMS, Q_SAMPLE, Q_MONTHLY_OK,
   Q_COMM_CHANNEL, Q_COMM_SELLERS, Q_COMM_PLANS, Q_COMM_VALUES, Q_COMM_CITIES, Q_COMM_HOODS, Q_COMM_CGENDER, Q_COMM_SGENDER,
@@ -75,18 +77,41 @@ const {
   Q_MARIA_SPLITTER, Q_MARIA_CSAT, Q_NET_INFRA, Q_NET_INFRA_CANCELLED,
   Q_INV_AGG, Q_INV_DIAS, Q_RENEG_AGG, Q_TRUST_AGG,
   Q_AUTOISP_ONU_STATUS, Q_AUTOISP_ONU_HEALTH, Q_AUTOISP_ONU_LAN, Q_AUTOISP_CPE, Q_AUTOISP_WIFI,
-  Q_WD_PROT,
-} = buildEffectiveQueries({ full: FULL })
+  Q_WD_PROT, Q_PERSON_SEGMENT, Q_RADIO_CONTRACTS,
+} = EFFECTIVE
 
 // Prazo maior para pegar conexão: inclui a espera na fila do pool enquanto as
 // ~18 queries do bloco paralelo dividem 10 conexões (ver scripts/db.mjs).
 const pool = makePool({
   connectionTimeoutMillis: Math.max(15000, Number(process.env.DB_ELLEVEN_QUEUE_TIMEOUT_MS) || 300000),
+  // 23/12/2026: com a base maior, retiradas passou dos 120 s na carga completa.
+  statementTimeoutMillis: Math.max(120000, Number(process.env.DB_ELLEVEN_STATEMENT_TIMEOUT_MS) || 300000),
 })
 console.log(`Conectado em ${process.env.DB_ELLEVEN_HOST}/${process.env.DB_ELLEVEN_DATABASE}. Coletando…`)
 
 try {
-  const [totals, byCity, payforms, sample, commSellers, commPlans, commValues, commCities, commHoods, commCGender, commSGender, connModels, fieldReasonList, fieldTechList, instTechList, relTypeList, relAttList, wdProt] = await Promise.all([
+  // (dentro do try: o check-parity corta o arquivo aqui e não tem pool)
+  // Erro e lentidão saem com o nome da consulta: o banco só diz "statement timeout".
+  const queryIds = new Map(Object.entries(EFFECTIVE).map(([id, sql]) => [sql, id]))
+  const runQuery = pool.query.bind(pool)
+  pool.query = async (sql, params) => {
+    const id = queryIds.get(sql) ?? String(sql).trim().slice(0, 60)
+    const t0 = Date.now()
+    try {
+      return await runQuery(sql, params)
+    } catch (e) {
+      e.message = `[${id} após ${Math.round((Date.now() - t0) / 1000)} s] ${e.message}`
+      throw e
+    } finally {
+      if (Date.now() - t0 > 30000) console.log(`  consulta lenta: ${id} ${Math.round((Date.now() - t0) / 1000)} s`)
+    }
+  }
+
+  // Retiradas é a consulta mais pesada (varre os relatos): roda sozinha, antes do
+  // bloco paralelo, para não disputar o banco com as demais.
+  const wdProt = await pool.query(Q_WD_PROT)
+
+  const [totals, byCity, payforms, sample, commSellers, commPlans, commValues, commCities, commHoods, commCGender, commSGender, connModels, fieldReasonList, fieldTechList, instTechList, relTypeList, relAttList, personSegment, radioContracts] = await Promise.all([
     pool.query(Q_TOTALS),
     pool.query(Q_BY_CITY),
     pool.query(Q_PAYFORMS),
@@ -104,8 +129,12 @@ try {
     pool.query(Q_INST_TECH_LIST),
     pool.query(Q_REL_TYPE_LIST),
     pool.query(Q_REL_ATT_LIST),
-    pool.query(Q_WD_PROT),
+    pool.query(Q_PERSON_SEGMENT),
+    pool.query(Q_RADIO_CONTRACTS),
   ])
+  // Rádio da operação vendida: sai também das retiradas.
+  const radio = new Set(radioContracts.rows.map((r) => String(r.contract_number)))
+  const segmentByPerson = new Map(personSegment.rows.map((r) => [String(r.client_id), clientSegmentOf(r.has_internet === true, r.has_phone === true)]))
 
   // ── Retiradas de equipamento — rollup (base-wide, protocolo-a-protocolo) ──
   // wdProt: uma linha por protocolo { protocol, contract_number, is_cancelled,
@@ -120,6 +149,7 @@ try {
     const histo = new Map()   // '1'|'2'|'3'|'4+' -> count
     let total = 0, retrieved = 0, visitsSum = 0
     for (const r of wdProt.rows) {
+      if (radio.has(String(r.contract_number))) continue
       total++
       const got = r.retrieved === true
       const v = Number(r.visits) || 0
@@ -128,6 +158,8 @@ try {
       // linha crua compacta p/ o detalhe: x=cancelado, r=retirado, v=visitas,
       // t=técnico, d=data do desfecho (usada no filtro por período da tela).
       wdProtocols.push({
+        // nº do contrato: usado para pôr os atributos dos filtros, e removido depois
+        cn: r.contract_number != null ? String(r.contract_number) : '',
         x: r.is_cancelled ? 1 : 0,
         r: got ? 1 : 0,
         v,
@@ -224,6 +256,8 @@ try {
       cpfCnpj: r.cpf_cnpj ?? '',
       // C4/D7: só o tipo (PF/PJ) segue no snapshot; o cpfCnpj é removido (STRIP_FIELDS)
       personType: personTypeOf(r.cpf_cnpj),
+      corp: isCorpInsignia(r.insignia_id) || undefined,
+      clientSegment: segmentByPerson.get(String(r.client_id)),
       phone: r.phone ?? '',
       email: r.email ?? '',
       lat: r.lat != null ? Number(r.lat) : null,
@@ -722,6 +756,9 @@ try {
   try {
     const cc = await buildCohort(pool, { cancelled: true, from: cancelledFrom, to: cancelledTo })
     cancelledClients = cc.clients
+    // Na coorte de cancelados clientId é a PESSOA. Quem ainda tem contrato não
+    // cancelado leva a classificação dele; quem não tem fica pelo contrato.
+    for (const c of cancelledClients) c.clientSegment = segmentByPerson.get(c.clientId) ?? c.clientSegment
     console.log(`Cancelados: ${cancelledClients.length} em ${cancelledFrom}..${cancelledTo}${cc.warnings.length ? ` (avisos: ${cc.warnings.join('; ')})` : ''}`)
 
     // ONU dos cancelados — mesmo mapa do AutoISP, casado por contrato/cliente.
@@ -760,9 +797,7 @@ try {
       c.wdRecovered = e ? e.retrieved > 0 : false
       c.wdTechnicians = e ? [...e.technicians] : []
       c.wdLastDate = e ? e.lastDate : null
-      // Telefonia fica fora dos indicadores de retirada, como antes de entrar na
-      // coorte (22/12/2026): o "% com retirada" segue sobre os de internet.
-      if (!e || c.segment === 'telefonia') continue
+      if (!e) continue
       withWithdrawal++
       visitsSum += e.visits
       if (e.retrieved > 0) recovered++
@@ -771,6 +806,7 @@ try {
         name: c.name, contractNumber: c.contractNumber,
         cancellationDate: c.cancellationDate, cancellationMotive: c.cancellationMotive,
         plan: c.plan, city: c.city, monthlyValue: c.monthlyValue,
+        notBilled: c.notBilled, corp: c.corp, clientSegment: c.clientSegment, personType: c.personType,
         protocols: e.protocols, visits: e.visits, recovered: e.retrieved > 0,
         technicians: [...e.technicians], lastDate: e.lastDate,
       })
@@ -783,7 +819,7 @@ try {
     // Agregados do período inteiro (default da tela antes de filtrar). window =
     // janela da coorte de cancelados; cancelledTotal = denominador do "% com retirada".
     withdrawals.cancellation = {
-      cancelledTotal: cancelledClients.filter((c) => c.segment !== 'telefonia').length,
+      cancelledTotal: cancelledClients.length,
       withWithdrawal,
       recovered,
       notRecovered,
@@ -796,6 +832,17 @@ try {
     withdrawals.people = []
     withdrawals.peopleTotal = people.length
     console.log(`Retiradas/Cancelados: ${withWithdrawal}/${cancelledClients.length} cancelados com retirada · ${recovered} recuperados · ${notRecovered} em risco (R$ ${mrrAtRisk.toLocaleString('pt-BR')}/mês).`)
+  }
+
+  // Retiradas: atributos dos filtros por protocolo (ativo ou cancelado).
+  {
+    const attrs = new Map()
+    for (const c of [...cancelledClients, ...clients]) attrs.set(String(c.contractNumber), c)
+    for (const p of wdProtocols) {
+      const c = attrs.get(p.cn)
+      delete p.cn
+      if (c) Object.assign(p, { notBilled: c.notBilled, corp: c.corp, clientSegment: c.clientSegment, personType: c.personType })
+    }
   }
 
   const payload = {
