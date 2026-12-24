@@ -5,7 +5,7 @@ import {
 } from 'lucide-react'
 import { Card, CardHeader } from '@/components/ui/Card'
 import { EngineDataModal, type DataColumn, type AggregateGroup } from '@/components/ui/EngineDataModal'
-import { ContractFilters, type ContractFilterState } from '@/components/ui/ContractFilters'
+import { ContractFilters, EMPTY_FILTERS, type ContractFilterState } from '@/components/ui/ContractFilters'
 import { cn } from '@/utils/cn'
 import { softenColor } from '@/utils/healthColors'
 import { useHealthColors } from '@/hooks/useHealthColors'
@@ -134,7 +134,7 @@ export function EngineScreen<Agg, S extends EngineScoreBase>(props: EngineScreen
   const { engineKey, config, thresholds } = props
   // "Configurar" (pesos): power_user DO SETOR desta engine (admin vê em todas).
   const canConfigure = useRole().canEditSector(engineKey)
-  const [filters, setFilters] = useState<ContractFilterState>({ contract: '', name: '', city: '' })
+  const [filters, setFilters] = useState<ContractFilterState>(EMPTY_FILTERS)
   const [tab, setTab] = useState<Tab>('all')
   const [page, setPage] = useState(0)
   // Ordenação clicável — null = padrão do servidor (healthScore asc, pior 1º).
@@ -155,6 +155,7 @@ export function EngineScreen<Agg, S extends EngineScoreBase>(props: EngineScreen
         const res = await fetchEngine<Agg, S>(engineKey, {
           config, thresholds, page, pageSize: PAGE_SIZE,
           name: filters.name, contract: filters.contract, city: filters.city,
+          billing: filters.billing, company: filters.company, segment: filters.segment, person: filters.person,
           classification: tab === 'all' ? undefined : tab,
           sortKey: sort?.key, sortDir: sort?.dir,
         })
@@ -166,7 +167,7 @@ export function EngineScreen<Agg, S extends EngineScoreBase>(props: EngineScreen
       }
     }, 300)
     return () => { alive = false; clearTimeout(timer) }
-  }, [engineKey, config, thresholds, page, tab, filters.name, filters.contract, filters.city, sort, reloadKey])
+  }, [engineKey, config, thresholds, page, tab, filters.name, filters.contract, filters.city, filters.billing, filters.company, filters.segment, filters.person, sort, reloadKey])
 
   const changeFilters = (f: ContractFilterState) => { setFilters(f); setPage(0) }
   const changeTab = (t: Tab) => { setTab(t); setPage(0) }
@@ -195,12 +196,12 @@ export function EngineScreen<Agg, S extends EngineScoreBase>(props: EngineScreen
     if (!dataOpen) return
     let alive = true
     setDataLoading(true)
-    fetchEngine<Agg, S>(engineKey, { config, thresholds, page: 0, pageSize: dataQty, name: filters.name, contract: filters.contract, city: filters.city })
+    fetchEngine<Agg, S>(engineKey, { config, thresholds, page: 0, pageSize: dataQty, name: filters.name, contract: filters.contract, city: filters.city, billing: filters.billing, company: filters.company, segment: filters.segment, person: filters.person })
       .then((res) => { if (alive) { setDataRows(res.scores); setDataAgg(res.aggregates) } })
       .catch(() => { if (alive) { setDataRows([]); setDataAgg(null) } })
       .finally(() => { if (alive) setDataLoading(false) })
     return () => { alive = false }
-  }, [dataOpen, engineKey, config, thresholds, filters.name, filters.contract, filters.city, dataQty])
+  }, [dataOpen, engineKey, config, thresholds, filters.name, filters.contract, filters.city, filters.billing, filters.company, filters.segment, filters.person, dataQty])
 
   const aggregates = useMemo(
     () => (props.buildAggregates && dataAgg ? props.buildAggregates(dataRows, dataAgg) : undefined),
@@ -209,7 +210,7 @@ export function EngineScreen<Agg, S extends EngineScoreBase>(props: EngineScreen
 
   const rightStat = props.rightStat
     ? (data ? props.rightStat(data.meta) : null)
-    : <> · {(data?.meta.totals?.contracts ?? 0).toLocaleString('pt-BR')} contratos ativos</>
+    : <> · {(data?.filteredContracts ?? data?.meta.totals?.contracts ?? 0).toLocaleString('pt-BR')} contratos ativos</>
 
   return (
     <div className="space-y-5 animate-slide-up">

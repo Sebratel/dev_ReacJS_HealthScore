@@ -101,13 +101,13 @@ export function computeForecast({ scoredActive, scoredCancelled, activeById, can
 }
 
 // ── Wiring: pontua os coortes e chama o núcleo ─────────────────
-export function runChurnForecast(active, cancelled, { configs, thresholds, monthly = [], topN = 200, city, classification } = {}) {
+export function runChurnForecast(active, cancelled, { configs, thresholds, monthly = [], topN = 200, city, classification, segmentation } = {}) {
   const official = getOfficialConfig()
   // Defaults do código por baixo: a config gravada traz as notas, não a forma.
   const cfgs = withDefaults(official?.configs ?? configs)
   const thr = official?.thresholds ?? thresholds
-  const scoredActive = scoreAllClients(active, { configs: cfgs, thresholds: thr, monthly })
-  const scoredCancelled = scoreAllClients(cancelled, { configs: cfgs, thresholds: thr, monthly })
+  const scoredActive = scoreAllClients(active, { configs: cfgs, thresholds: thr, monthly, segmentation })
+  const scoredCancelled = scoreAllClients(cancelled, { configs: cfgs, thresholds: thr, monthly, segmentation })
   const activeById = new Map(active.map((c) => [c.clientId, c]))
   const cancById = new Map(cancelled.map((c) => [c.clientId, c]))
   const nowMs = Date.now()

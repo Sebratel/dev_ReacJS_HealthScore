@@ -1,3 +1,5 @@
+import { SegmentationSelects } from '@/components/ui/ContractFilters'
+import { EMPTY_SEGMENTATION, type SegmentationFilters } from '@/utils/segmentation'
 import { useEffect, useMemo, useState } from 'react'
 import { X, AlertTriangle, Search, Download, Loader2, ShieldAlert } from 'lucide-react'
 import { cn, formatCurrency } from '@/utils/cn'
@@ -57,6 +59,7 @@ export function WorstHealthModal({ open, onClose, cities }: { open: boolean; onC
   const [qty, setQty] = useState(100)
   const [classification, setClassification] = useState<'all' | HealthClassification>('all')
   const [city, setCity] = useState('')
+  const [seg, setSeg] = useState<SegmentationFilters>(EMPTY_SEGMENTATION)
   const [query, setQuery] = useState('')
   const [page, setPage] = useState(0)
   const [state, setState] = useState<State>({ status: 'loading' })
@@ -77,14 +80,14 @@ export function WorstHealthModal({ open, onClose, cities }: { open: boolean; onC
       financial: s.financialConfig, commercial: s.commercialConfig, connection: s.connectionConfig,
       network: s.networkConfig, field: s.fieldConfig, installation: s.installationConfig, relationship: s.relationshipConfig,
     }
-    fetchDashboard({ configs, thresholds: s.healthThresholds, topN: qty, city: city || undefined, classification: classification === 'all' ? undefined : classification })
+    fetchDashboard({ configs, thresholds: s.healthThresholds, topN: qty, city: city || undefined, classification: classification === 'all' ? undefined : classification, ...seg })
       .then((d) => { if (alive) setState({ status: 'ready', rows: d.ranking.top }) })
       .catch((e) => { if (alive) setState({ status: 'error', msg: e instanceof ApiError ? e.message : 'Erro inesperado.' }) })
     return () => { alive = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, qty, classification, city])
+  }, [open, qty, classification, city, seg])
 
-  useEffect(() => { setPage(0) }, [query, qty, classification, city])
+  useEffect(() => { setPage(0) }, [query, qty, classification, city, seg])
 
   const rows = state.status === 'ready' ? state.rows : []
   const filtered = useMemo(() => {
@@ -147,6 +150,7 @@ export function WorstHealthModal({ open, onClose, cities }: { open: boolean; onC
                 {cities.map((c) => <option key={c} value={c}>{c}</option>)}
               </select>
             </label>
+            <SegmentationSelects value={seg} onChange={(p) => setSeg((v) => ({ ...v, ...p }))} />
             <div className="relative flex items-center">
               <Search size={13} className="absolute left-2.5 text-on-surface-variant pointer-events-none" />
               <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Buscar (nome, contrato, cidade)…"

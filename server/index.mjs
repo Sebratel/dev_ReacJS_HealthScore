@@ -28,6 +28,7 @@ import { getStatus as datasetStatus, getClients, getCancelledClients, getDataset
 import { runEngine, runDashboard, ENGINE_KEYS, scoreCacheStats } from './engines.mjs'
 import { getClientHistory, getScoreHistoryStatus } from './scoreHistory.mjs'
 import { getMonthlyCohort } from './monthlyCohortStore.mjs'
+import { applySegmentation, hasSegmentation, parseSegmentation, segmentationKey } from '../src/utils/segmentation.ts'
 import { buildSuggestions, deriveLists } from '../src/features/cancellation-profiles/suggestionEngine.ts'
 import {
   atLeast, listRoles, setRole, deleteRole,
@@ -151,10 +152,17 @@ app.get('/api/dataset/lists', requireAuth(), (_req, res) => {
 
 // Detalhe das Retiradas (protocolos crus + pessoas) — servido sob demanda pra
 // não pesar o boot. A tela de Retiradas usa pra filtrar por período no cliente.
-app.get('/api/withdrawals', requireAuth(), (_req, res) => {
+app.get('/api/withdrawals', requireAuth(), (req, res) => {
   const ds = getDataset()
   if (!ds) return res.status(503).json({ error: 'Base ainda não materializada no backend (snapshot ausente).' })
-  res.json(ds.withdrawalDetail ?? { protocols: [], people: [] })
+  const detail = ds.withdrawalDetail ?? { protocols: [], people: [] }
+  const seg = parseSegmentation(req.query)
+  if (!hasSegmentation(seg)) return res.json(detail)
+  res.json({
+    protocols: applySegmentation(detail.protocols, seg),
+    people: applySegmentation(detail.people, seg),
+    cancelledTotal: applySegmentation(getCancelledClients(), seg).length,
+  })
 })
 
 // Previsão de prazo de cancelamento — lista rankeada por urgência (janela pra
@@ -165,11 +173,13 @@ app.post('/api/churn-forecast', requireAuth(), (req, res) => {
   if (!active.length) return res.status(503).json({ error: 'Base ainda não materializada no backend (snapshot ausente).' })
   // Telefonia (segment) conta no total de cancelados, mas a previsão compara
   // com a base ativa, que só tem logins de internet: fica de fora (22/12/2026).
-  const cancelled = getCancelledClients().filter((c) => c.segment !== 'telefonia')
+  const seg = parseSegmentation(req.body)
+  const cancelled = getCancelledClients()
   if (!cancelled.length) return res.status(503).json({ error: 'Coorte de cancelados ainda não materializada — a previsão depende dela.' })
   try {
     const b = req.body || {}
-    const result = runChurnForecast(active, cancelled, {
+    const result = runChurnForecast(applySegmentation(active, seg), applySegmentation(cancelled, seg), {
+      segmentation: seg,
       configs: b.configs, thresholds: b.thresholds, monthly: getDataset()?.monthly || [],
       topN: b.topN, city: b.city, classification: b.classification,
     })
@@ -199,6 +209,7 @@ app.post('/api/dashboard', requireAuth(), async (req, res) => {
       thresholds: official?.thresholds ?? b.thresholds,
       monthly: getDataset()?.monthly || [],
       name: b.name, contract: b.contract, city: b.city, classification: b.classification, topN: b.topN,
+      ...parseSegmentation(b),
       emPlano: plano.emPlano, creditos: plano.creditos,
       // LIGADO por padrão: a tela operacional não repete quem já está sendo
       // tratado. Desligar é escolha explícita de quem abriu.
@@ -208,7 +219,7 @@ app.post('/api/dashboard', requireAuth(), async (req, res) => {
       ...result,
       planos: { disponivel: plano.disponivel, total: plano.total, porSetor: plano.porSetor },
       meta: datasetStatus(),
-      monthly: getDataset()?.monthly || [],
+      monthly: hasSegmentation(parseSegmentation(b)) ? [] : getDataset()?.monthly || [],
     })
   } catch (e) {
     res.status(400).json({ error: e.message })
@@ -234,6 +245,7 @@ app.post('/api/engine/:key', requireAuth(), async (req, res) => {
       monthly: getDataset()?.monthly || [],
       page: b.page, pageSize: b.pageSize,
       name: b.name, contract: b.contract, city: b.city, classification: b.classification,
+      ...parseSegmentation(b),
       sortKey: b.sortKey, sortDir: b.sortDir,
       emPlano: plano.emPlano, creditos: plano.creditos,
       ocultarEmPlano: b.ocultarEmPlano !== false,
@@ -375,29 +387,28 @@ app.get('/api/cancellation-suggestions', requireAuth(), (req, res) => {
   if (from < winFrom) from = winFrom
   if (to > winTo) to = winTo
 
-  const key = `${getDataset()?.meta?.generatedAt || ''}:${from}:${to}`
+  const seg = parseSegmentation(q)
+  const key = `${getDataset()?.meta?.generatedAt || ''}:${from}:${to}:${segmentationKey(seg)}`
   let payload = suggCache.get(key)
   if (!payload) {
     try {
-      const cancelledAllInWindow = cancelledAll.filter((c) => c.cancellationDate && c.cancellationDate >= from && c.cancellationDate <= to)
-      // Telefonia (Contrato Telefonia, tipo 19) entra no TOTAL de cancelados do
-      // período, mas não no lift: a base ativa só tem logins de internet, e um
-      // contrato só de telefonia nunca teria par entre os ativos (22/12/2026).
-      const cancelled = cancelledAllInWindow.filter((c) => c.segment !== 'telefonia')
-      const lists = deriveLists([...active, ...cancelled])
+      // Telefonia entra no lift desde 23/12/2026: a base ativa passou a tê-la.
+      const cancelled = applySegmentation(cancelledAll, seg).filter((c) => c.cancellationDate && c.cancellationDate >= from && c.cancellationDate <= to)
+      const activeSeg = applySegmentation(active, seg)
+      const lists = deriveLists([...activeSeg, ...cancelled])
       // Rede entra quando há sinal de rede (infra OU massiva) nos DOIS grupos
       // (ativos e cancelados). A infra cobre a base toda; os índices de massiva
       // que tiverem amostra baixa saem como "insuficiente" no próprio lift.
       // Enquanto o snapshot não trouxer rede p/ cancelados, mantemos fora.
       const hasNet = (c) => (c.netMassiveCount || 0) > 0 || !!c.netSite
-      const netReady = active.some(hasNet) && cancelled.some(hasNet)
-      const result = buildSuggestions(active, cancelled, lists, { skipEngines: netReady ? [] : ['network'] })
+      const netReady = activeSeg.some(hasNet) && cancelled.some(hasNet)
+      const result = buildSuggestions(activeSeg, cancelled, lists, { skipEngines: netReady ? [] : ['network'] })
       payload = {
         groups: result.groups, indicatorCount: result.indicatorCount, indexCount: result.indexCount, riskCount: result.riskCount,
         lists,
-        activeCount: active.length,
-        cancelledCount: cancelledAllInWindow.length,
-        cancelledPhoneCount: cancelledAllInWindow.length - cancelled.length,
+        activeCount: activeSeg.length,
+        cancelledCount: cancelled.length,
+        cancelledPhoneCount: cancelled.filter((c) => c.segment === 'telefonia').length,
         window: { from, to }, materializedWindow: cw,
         meta: datasetStatus(),
       }
@@ -436,7 +447,7 @@ app.get('/api/cancelled-clients', requireAuth(), (req, res) => {
   const MOTIVE_NA = 'Não informado'
   const motiveOf = (c) => (c.cancellationMotive && String(c.cancellationMotive).trim()) || MOTIVE_NA
 
-  let rows = all.filter((c) => c.cancellationDate && c.cancellationDate >= from && c.cancellationDate <= to)
+  let rows = applySegmentation(all, parseSegmentation(q)).filter((c) => c.cancellationDate && c.cancellationDate >= from && c.cancellationDate <= to)
   if (name) rows = rows.filter((c) => c.name && c.name.toLowerCase().includes(name))
   if (contract) rows = rows.filter((c) => String(c.contractNumber).toLowerCase().includes(contract) || String(c.clientId).toLowerCase().includes(contract))
   // Cidades calculadas ANTES do filtro de cidade — o dropdown mantém as opções.

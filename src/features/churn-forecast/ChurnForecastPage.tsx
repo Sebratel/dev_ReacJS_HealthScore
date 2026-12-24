@@ -1,3 +1,5 @@
+import { SegmentationSelects } from '@/components/ui/ContractFilters'
+import { EMPTY_SEGMENTATION, hasSegmentation, type SegmentationFilters } from '@/utils/segmentation'
 import { useEffect, useMemo, useState } from 'react'
 import {
   AlarmClock, Search, Download, Loader2, AlertTriangle, RefreshCw, Info,
@@ -157,6 +159,7 @@ export default function ChurnForecastPage() {
   const [qty, setQty] = useState(100)
   const [classification, setClassification] = useState<'all' | HealthClassification>('all')
   const [city, setCity] = useState('')
+  const [seg, setSeg] = useState<SegmentationFilters>(EMPTY_SEGMENTATION)
   const [query, setQuery] = useState('')
   const [page, setPage] = useState(0)
   const [reloadKey, setReloadKey] = useState(0)
@@ -169,14 +172,14 @@ export default function ChurnForecastPage() {
       financial: s.financialConfig, commercial: s.commercialConfig, connection: s.connectionConfig,
       network: s.networkConfig, field: s.fieldConfig, installation: s.installationConfig, relationship: s.relationshipConfig,
     }
-    fetchChurnForecast({ configs, thresholds: s.healthThresholds, topN: qty, city: city || undefined, classification: classification === 'all' ? undefined : classification })
+    fetchChurnForecast({ configs, thresholds: s.healthThresholds, topN: qty, city: city || undefined, classification: classification === 'all' ? undefined : classification, ...seg })
       .then((d) => { if (alive) setState({ status: 'ready', rows: d.rows, total: d.total }) })
       .catch((e) => { if (alive) setState({ status: 'error', msg: e instanceof ApiError ? e.message : 'Erro inesperado.' }) })
     return () => { alive = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [qty, classification, city, reloadKey])
+  }, [qty, classification, city, seg, reloadKey])
 
-  useEffect(() => { setPage(0) }, [query, qty, classification, city])
+  useEffect(() => { setPage(0) }, [query, qty, classification, city, seg])
 
   const allRows = state.status === 'ready' ? state.rows : []
   const filtered = useMemo(() => {
@@ -254,6 +257,7 @@ export default function ChurnForecastPage() {
                 {cities.map((c) => <option key={c} value={c}>{c}</option>)}
               </select>
             </label>
+            <SegmentationSelects value={seg} onChange={(p) => setSeg((v) => ({ ...v, ...p }))} />
             <div className="relative flex items-center">
               <Search size={13} className="absolute left-2.5 text-on-surface-variant pointer-events-none" />
               <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Buscar (nome, contrato, cidade)…"

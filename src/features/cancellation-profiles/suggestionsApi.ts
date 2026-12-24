@@ -2,6 +2,7 @@
 // O lift/sugestões agora são calculados NO SERVIDOR sobre a base ativa completa
 // (materializada) × cancelados materializados na janela — o front só consome o
 // resultado pronto (grupos + listas dinâmicas para o "Aplicar").
+import { segmentationParams, type SegmentationFilters } from '@/utils/segmentation'
 import type { EngineGroup, DynamicLists } from './suggestionEngine'
 import type { InstallJourney } from '@/types'
 import { apiFetch, ApiError } from '@/lib/apiClient'
@@ -34,15 +35,15 @@ export interface SuggestionResult {
   activeCount: number
   /** Total de cancelados do período, telefonia incluída. */
   cancelledCount: number
-  /** Quantos desses são telefonia (tipo 19): contam no total, ficam fora do lift. */
+  /** Quantos desses são contratos de telefonia (tipo 19). */
   cancelledPhoneCount?: number
   window: { from: string; to: string }
   materializedWindow: MaterializedWindow | null
   meta: SuggestionsMeta
 }
 
-export async function fetchCancellationSuggestions(from: string, to: string): Promise<SuggestionResult> {
-  const res = await apiFetch(`/api/cancellation-suggestions?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`)
+export async function fetchCancellationSuggestions(from: string, to: string, seg: Partial<SegmentationFilters> = {}): Promise<SuggestionResult> {
+  const res = await apiFetch(`/api/cancellation-suggestions?${segmentationParams(seg, new URLSearchParams({ from, to }))}`)
   let body: unknown = null
   try { body = await res.json() } catch { /* sem corpo */ }
   if (!res.ok) {
@@ -113,7 +114,7 @@ export interface CancelledClientsResult {
   meta: SuggestionsMeta
 }
 
-export interface CancelledClientsQuery {
+export interface CancelledClientsQuery extends Partial<SegmentationFilters> {
   from?: string
   to?: string
   name?: string
@@ -132,6 +133,7 @@ export async function fetchCancelledClients(q: CancelledClientsQuery): Promise<C
   if (q.contract) params.set('contract', q.contract)
   if (q.city) params.set('city', q.city)
   if (q.motive) params.set('motive', q.motive)
+  segmentationParams({ billing: q.billing, company: q.company, segment: q.segment, person: q.person }, params)
   if (q.page !== undefined) params.set('page', String(q.page))
   if (q.pageSize !== undefined) params.set('pageSize', String(q.pageSize))
   const res = await apiFetch(`/api/cancelled-clients?${params.toString()}`)

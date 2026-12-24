@@ -1,3 +1,4 @@
+import type { SegmentationFilters } from '@/utils/segmentation'
 import { apiFetch, ApiError } from '@/lib/apiClient'
 import { pruneEngineConfigs } from '@/lib/pruneConfig'
 
@@ -32,7 +33,7 @@ export interface ForecastResult {
   bands: Record<string, BandStat>
   generatedAt: string
 }
-export interface ForecastParams {
+export interface ForecastParams extends Partial<SegmentationFilters> {
   configs: Record<string, unknown>
   thresholds: unknown
   topN?: number

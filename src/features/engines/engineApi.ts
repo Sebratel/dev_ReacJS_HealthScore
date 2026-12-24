@@ -1,13 +1,14 @@
 // Cliente dos endpoints paginados por engine (POST /api/engine/:key).
 // O backend pontua a base COMPLETA materializada usando a config + limiares que
 // mandamos (ficam no navegador, por-usuário) e devolve só a página + agregados.
+import type { SegmentationFilters } from '@/utils/segmentation'
 import type { HealthClassification } from '@/types'
 import { apiFetch, ApiError } from '@/lib/apiClient'
 import { pruneEngineConfig } from '@/lib/pruneConfig'
 
 export { ApiError }
 
-export interface EngineFetchParams {
+export interface EngineFetchParams extends Partial<SegmentationFilters> {
   config: unknown
   thresholds: unknown
   page?: number
@@ -38,6 +39,8 @@ export interface EngineResponse<Agg, Score> {
   total: number
   analyzed: number
   populationTotal: number
+  /** Contratos da base no recorte dos filtros; null sem filtro. */
+  filteredContracts?: number | null
   page: number
   pageSize: number
   meta: EngineMeta

@@ -1,3 +1,5 @@
+import { SegmentationSelects } from '@/components/ui/ContractFilters'
+import { EMPTY_SEGMENTATION, hasSegmentation, type SegmentationFilters } from '@/utils/segmentation'
 import { useEffect, useMemo, useState } from 'react'
 import {
   Sparkles, ChevronDown, ChevronRight, Check, Wand2, Info,
@@ -407,6 +409,7 @@ export default function SuggestedScorePanel() {
 
   const [from, setFrom] = useState(daysAgoISO(365))
   const [to, setTo] = useState(todayISO())
+  const [seg, setSeg] = useState<SegmentationFilters>(EMPTY_SEGMENTATION)
   const [state, setState] = useState<LoadState>({ status: 'loading' })
   const [exporting, setExporting] = useState(false)
 
@@ -427,10 +430,10 @@ export default function SuggestedScorePanel() {
     }
   }
 
-  async function load(f: string, t: string) {
+  async function load(f: string, t: string, s: SegmentationFilters = seg) {
     setState({ status: 'loading' })
     try {
-      const data = await fetchCancellationSuggestions(f, t)
+      const data = await fetchCancellationSuggestions(f, t, s)
       setState({ status: 'ready', data })
     } catch (e) {
       setState({ status: 'error', error: e instanceof ApiError ? e : new ApiError(0, 'Erro inesperado.') })
@@ -561,6 +564,9 @@ export default function SuggestedScorePanel() {
               {state.status === 'loading' ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />} Analisar
             </button>
           </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <SegmentationSelects value={seg} onChange={(p) => { const next = { ...seg, ...p }; setSeg(next); load(from, to, next) }} />
+          </div>
           <div className="flex flex-wrap items-center gap-1.5 lg:ml-auto">
             {PRESETS.map((p) => (
               <button key={p.days} onClick={() => applyPreset(p.days)}
@@ -614,7 +620,7 @@ export default function SuggestedScorePanel() {
           {/* KPIs */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <Kpi icon={<Users size={15} />} label={isFullBase ? 'Base ativa (completa)' : 'Base ativa (amostra)'} value={state.data.activeCount.toLocaleString('pt-BR')} sub={isFullBase ? 'contratos analisados' : 'amostra de dev — completa no servidor'} />
-            <Kpi icon={<TrendingDown size={15} />} label="Cancelados no período" value={state.data.cancelledCount.toLocaleString('pt-BR')} sub={state.data.cancelledPhoneCount ? `${fmtDateBR(from)} – ${fmtDateBR(to)} · ${state.data.cancelledPhoneCount.toLocaleString('pt-BR')} de telefonia, fora do lift` : `${fmtDateBR(from)} – ${fmtDateBR(to)}`} color={tokens.riskCritical} />
+            <Kpi icon={<TrendingDown size={15} />} label="Cancelados no período" value={state.data.cancelledCount.toLocaleString('pt-BR')} sub={state.data.cancelledPhoneCount ? `${fmtDateBR(from)} – ${fmtDateBR(to)} · ${state.data.cancelledPhoneCount.toLocaleString('pt-BR')} de telefonia` : `${fmtDateBR(from)} – ${fmtDateBR(to)}`} color={tokens.riskCritical} />
             <Kpi icon={<Database size={15} />} label="Indicadores" value={String(built.indicatorCount)} sub={`${built.indexCount} índices avaliados`} />
             <Kpi icon={<TrendingDown size={15} />} label="Sinais de risco" value={String(built.riskCount)} sub="índices com lift > 1" color={tokens.riskHigh} />
           </div>

@@ -1,19 +1,23 @@
 import { useMemo, useState } from 'react'
 import { Search, FileText, MapPin, X } from 'lucide-react'
 import type { RealClient } from '@/types'
+import {
+  EMPTY_SEGMENTATION, SEGMENTATION_OPTIONS, hasSegmentation, matchesSegmentation,
+  type SegmentationFilters,
+} from '@/utils/segmentation'
 
-export interface ContractFilterState {
+export interface ContractFilterState extends SegmentationFilters {
   contract: string   // contract_number ou contract_id (tratados como o mesmo dado)
   name: string       // nome do cliente
   city: string       // cidade (seleção exata)
 }
 
-const EMPTY: ContractFilterState = { contract: '', name: '', city: '' }
+export const EMPTY_FILTERS: ContractFilterState = { contract: '', name: '', city: '', ...EMPTY_SEGMENTATION }
 
 // Hook reutilizável: aplica os filtros de contrato/nome/cidade sobre uma lista
 // de clientes reais e devolve o subconjunto filtrado + a lista de cidades distintas.
 export function useContractFilters(clients: RealClient[]) {
-  const [filters, setFilters] = useState<ContractFilterState>(EMPTY)
+  const [filters, setFilters] = useState<ContractFilterState>(EMPTY_FILTERS)
 
   const cities = useMemo(
     () => Array.from(new Set(clients.map((c) => c.city).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'pt-BR')),
@@ -24,15 +28,16 @@ export function useContractFilters(clients: RealClient[]) {
     const ct = filters.contract.trim().toLowerCase()
     const nm = filters.name.trim().toLowerCase()
     const city = filters.city
-    if (!ct && !nm && !city) return clients
+    if (!ct && !nm && !city && !hasSegmentation(filters)) return clients
     return clients.filter((c) =>
       (!ct || String(c.contractNumber).toLowerCase().includes(ct) || String(c.clientId).toLowerCase().includes(ct)) &&
       (!nm || c.name.toLowerCase().includes(nm)) &&
-      (!city || c.city === city),
+      (!city || c.city === city) &&
+      matchesSegmentation(c, filters),
     )
   }, [clients, filters])
 
-  const active = !!(filters.contract || filters.name || filters.city)
+  const active = !!(filters.contract || filters.name || filters.city) || hasSegmentation(filters)
 
   return { filters, setFilters, filtered, cities, active }
 }
@@ -46,7 +51,7 @@ interface Props {
 }
 
 export function ContractFilters({ filters, onChange, cities, resultCount, totalCount }: Props) {
-  const active = !!(filters.contract || filters.name || filters.city)
+  const active = !!(filters.contract || filters.name || filters.city) || hasSegmentation(filters)
   const set = (patch: Partial<ContractFilterState>) => onChange({ ...filters, ...patch })
 
   return (
@@ -88,9 +93,11 @@ export function ContractFilters({ filters, onChange, cities, resultCount, totalC
         </select>
       </div>
 
+      <SegmentationSelects value={filters} onChange={set} />
+
       {active && (
         <button
-          onClick={() => onChange(EMPTY)}
+          onClick={() => onChange(EMPTY_FILTERS)}
           className="flex items-center gap-1 text-[11px] text-on-surface/70 hover:text-on-surface px-2 h-8 rounded-lg border border-outline hover:border-outline-strong transition-all"
         >
           <X size={12} /> Limpar
@@ -103,5 +110,27 @@ export function ContractFilters({ filters, onChange, cities, resultCount, totalC
         </span>
       )}
     </div>
+  )
+}
+
+// Faturamento, Empresa, Segmento e Tipo de Pessoa — usados também pelas telas
+// que têm a própria barra de filtros.
+export function SegmentationSelects({ value, onChange }: { value: SegmentationFilters; onChange: (patch: Partial<SegmentationFilters>) => void }) {
+  return (
+    <>
+      {SEGMENTATION_OPTIONS.map((f) => (
+        <select
+          key={f.key}
+          aria-label={f.label}
+          title={f.label}
+          value={value[f.key]}
+          onChange={(e) => onChange({ [f.key]: e.target.value } as Partial<SegmentationFilters>)}
+          className="px-2.5 h-8 text-xs bg-surface-container-low border border-outline rounded-lg text-on-surface/85 focus:outline-none focus:border-primary/50 transition-all cursor-pointer"
+        >
+          <option value="">{f.label}: Todos</option>
+          {f.options.map((o) => <option key={o.value} value={o.value}>{f.label}: {o.label}</option>)}
+        </select>
+      ))}
+    </>
   )
 }
