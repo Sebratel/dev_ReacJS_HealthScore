@@ -89,23 +89,24 @@ const pool = makePool({
 })
 console.log(`Conectado em ${process.env.DB_ELLEVEN_HOST}/${process.env.DB_ELLEVEN_DATABASE}. Coletando…`)
 
-// Erro e lentidão saem com o nome da consulta: o banco só diz "statement timeout".
-const queryIds = new Map(Object.entries(EFFECTIVE).map(([id, sql]) => [sql, id]))
-const runQuery = pool.query.bind(pool)
-pool.query = async (sql, params) => {
-  const id = queryIds.get(sql) ?? String(sql).trim().slice(0, 60)
-  const t0 = Date.now()
-  try {
-    return await runQuery(sql, params)
-  } catch (e) {
-    e.message = `[${id} após ${Math.round((Date.now() - t0) / 1000)} s] ${e.message}`
-    throw e
-  } finally {
-    if (Date.now() - t0 > 30000) console.log(`  consulta lenta: ${id} ${Math.round((Date.now() - t0) / 1000)} s`)
-  }
-}
-
 try {
+  // (dentro do try: o check-parity corta o arquivo aqui e não tem pool)
+  // Erro e lentidão saem com o nome da consulta: o banco só diz "statement timeout".
+  const queryIds = new Map(Object.entries(EFFECTIVE).map(([id, sql]) => [sql, id]))
+  const runQuery = pool.query.bind(pool)
+  pool.query = async (sql, params) => {
+    const id = queryIds.get(sql) ?? String(sql).trim().slice(0, 60)
+    const t0 = Date.now()
+    try {
+      return await runQuery(sql, params)
+    } catch (e) {
+      e.message = `[${id} após ${Math.round((Date.now() - t0) / 1000)} s] ${e.message}`
+      throw e
+    } finally {
+      if (Date.now() - t0 > 30000) console.log(`  consulta lenta: ${id} ${Math.round((Date.now() - t0) / 1000)} s`)
+    }
+  }
+
   // Retiradas é a consulta mais pesada (varre os relatos): roda sozinha, antes do
   // bloco paralelo, para não disputar o banco com as demais.
   const wdProt = await pool.query(Q_WD_PROT)
