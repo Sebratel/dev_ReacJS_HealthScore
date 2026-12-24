@@ -258,8 +258,10 @@ services:
       DB_ELLEVEN_PORT: ${DB_ELLEVEN_PORT:-5432}
       DB_ELLEVEN_SSL: ${DB_ELLEVEN_SSL:-}
       # Prazos da carga (ms). Vazios = padrão do código: fila do pool 5 min,
-      # improdutivas (M6) 10 min, pedido do cliente (M7) 15 min, jornada (M8) 10 min.
+      # cada consulta 5 min, improdutivas (M6) 10 min, pedido do cliente (M7)
+      # 15 min, jornada (M8) 10 min.
       DB_ELLEVEN_QUEUE_TIMEOUT_MS: ${DB_ELLEVEN_QUEUE_TIMEOUT_MS:-}
+      DB_ELLEVEN_STATEMENT_TIMEOUT_MS: ${DB_ELLEVEN_STATEMENT_TIMEOUT_MS:-}
       DB_ELLEVEN_M6_TIMEOUT_MS: ${DB_ELLEVEN_M6_TIMEOUT_MS:-}
       DB_ELLEVEN_M7_TIMEOUT_MS: ${DB_ELLEVEN_M7_TIMEOUT_MS:-}
       DB_ELLEVEN_M8_TIMEOUT_MS: ${DB_ELLEVEN_M8_TIMEOUT_MS:-}

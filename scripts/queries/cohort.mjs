@@ -23,6 +23,7 @@ import { NON_BILLED_CONTRACT_TYPES } from './registry.mjs'
 import { exposureMonths } from '../../src/features/field-engine/exposure.ts'
 import { computeJourneys, umovSalesSince } from '../sla/journey.mjs'
 import { saleChannelKey } from '../../src/features/commercial-engine/commercialConfig.ts'
+import { isCorpInsignia, clientSegmentOf } from '../../src/utils/segmentation.ts'
 import { loadUmovIndex, createUmovMatcher } from '../sla/umov.mjs'
 
 // ─── Helpers de mapeamento (mesmos defaults do ETL) ────────────
@@ -56,10 +57,12 @@ export function baseRow(r) {
     personType: r.person_type === 'pf' || r.person_type === 'pj' ? r.person_type : undefined,
     city: r.city?.trim() || 'Não informado',
     neighborhood: r.neighborhood?.trim() || '(s/ bairro)',
-    // Segmento (22/12/2026): telefonia = Contrato Telefonia (tipo 19). Conta no
-    // total de cancelados, mas fica fora de toda comparação com a base ativa
-    // (lift, previsão, retiradas), que só tem logins de internet.
+    // Segmento do CONTRATO: telefonia = Contrato Telefonia (tipo 19).
     segment: r.segment === 'telefonia' ? 'telefonia' : 'fibra',
+    // Filtros (23/12/2026). clientSegment vem do contrato; o ETL troca pela
+    // classificação do cliente quando ele ainda tem contrato não cancelado.
+    corp: isCorpInsignia(r.insignia_id) || undefined,
+    clientSegment: clientSegmentOf(r.segment !== 'telefonia', r.segment === 'telefonia'),
     // sinais (preenchidos abaixo)
     onTimeInvoices: 0, lateInvoices: 0, overdueInvoices: 0, totalInvoices: 0,
     renegotiations: 0, trustReleases: 0,

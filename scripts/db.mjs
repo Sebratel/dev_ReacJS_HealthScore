@@ -26,6 +26,7 @@ export function makePool(opts = {}) {
     // abortada). O padrão segue 15 s para os scripts curtos; a carga passa um
     // prazo maior (DB_ELLEVEN_QUEUE_TIMEOUT_MS).
     connectionTimeoutMillis: opts.connectionTimeoutMillis ?? 15000,
-    statement_timeout: 120000,
+    // Limite de execução de UMA consulta. 120 s nos scripts curtos; a carga passa mais.
+    statement_timeout: opts.statementTimeoutMillis ?? 120000,
   })
 }

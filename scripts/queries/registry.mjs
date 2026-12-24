@@ -36,9 +36,67 @@ export const NON_BILLED_CONTRACT_TYPES = [
 ]
 const NON_BILLED_SQL = `array[${NON_BILLED_CONTRACT_TYPES.map((t) => `'${t.replace(/'/g, "''")}'`).join(', ')}]`
 
+// ─── Telefonia, Sebratel Empresas e rádio (23/12/2026) ────────────────────
+// Telefonia = Contrato Telefonia (tipo 19). Sebratel Empresas = insígnia do
+// cliente. Os mesmos valores estão em src/utils/segmentation.ts (teste garante).
+export const PHONE_CONTRACT_TYPE_ID = 19
+export const CORP_INSIGNIAS = [1, 4, 5, 6]
+// Rádio: só nas cidades da operação vendida e SÓ pelo equipamento (há cliente de
+// fibra nelas). Antena = nome começa com ANTENA, ou AIR GRID, AIRGRID, NANO
+// LOCO, POWERBEAM (não usar '%ANTENA%', que pega ONU "4 ANTENAS"). É rádio
+// quando a antena está numa alocação mais recente que o último equipamento de
+// fibra — ONU ou conversor de mídia (enlace corporativo sem ONU) — ou quando não
+// há nenhum. Demais cidades: a avaliar.
+export const RADIO_CITIES = ['triunfo', 'nova santa rita', 'brochier', 'maratá']
+const RADIO_CITIES_SQL = `(${RADIO_CITIES.map((c) => `'${c}'`).join(', ')})`
+const RADIO_BY_EQUIPMENT = `max(a.id) filter (where pat.title ilike 'ANTENA%'
+                              or pat.title ilike any (array['%AIR GRID%', '%AIRGRID%', '%NANO%LOCO%', '%POWERBEAM%']))
+         > coalesce(max(a.id) filter (where pat.title ilike any (array['%ONU%', '%CONVERSOR%M_DIA%'])), 0)`
+// Conjunto dos contratos de rádio, calculado UMA vez por consulta (array() sem
+// referência à linha de fora). Como subconsulta por linha, a carga estourava o
+// limite de 120 s por consulta.
+const RADIO_CONTRACT_IDS = `
+  select cst.contract_id
+  from (select x.contract_id from authentication_contracts x
+        where lower(btrim(x.city)) in ${RADIO_CITIES_SQL}
+        union
+        select k.id from contracts k
+        join people pp on pp.id = k.client_id
+        left join people_addresses pa on pa.id = k.people_address_id
+        where lower(btrim(coalesce(pa.city, pp.city))) in ${RADIO_CITIES_SQL}) alvo
+  join contract_service_tags cst      on cst.contract_id = alvo.contract_id
+  join assignment_incidents ai        on ai.contract_service_tag_id = cst.id
+  join assignments a                  on a.id = ai.assignment_id
+  join patrimony_packing_lists ppl    on ppl.assignment_id = a.id
+  join patrimony_packing_list_items plis on plis.patrimony_packing_list_id = ppl.id
+  join patrimonies pat                on pat.id = plis.patrimony_id
+  group by cst.contract_id
+  having ${RADIO_BY_EQUIPMENT}`
+
 // ─── Base (clientes/contratos ativos) ──────────────────────────
+// Duas origens: as conexões (login de internet) e, desde 23/12/2026, os
+// contratos aprovados SEM conexão que são de telefonia ou da Sebratel Empresas
+// (um por contrato, o serviço de maior preço; endereço do contrato).
+const BASE_SOURCE = `(
+  select x.contract_id, x.service_tag_id, x.service_product_id, x.city, x.neighborhood,
+         x.street, x.street_number, x.state, x.lat, x.lng
+  from authentication_contracts x
+  union all
+  (select distinct on (k.id) k.id, t.id, t.service_product_id,
+          coalesce(pa.city, pp.city), coalesce(pa.neighborhood, pp.neighborhood),
+          null, null, null, null, null
+   from contracts k
+   join people pp on pp.id = k.client_id
+   left join people_addresses pa on pa.id = k.people_address_id
+   left join contract_service_tags t on t.contract_id = k.id
+   left join service_products s on s.id = t.service_product_id
+   where k.v_status <> 'Cancelado' and k.v_stage = 'Aprovado'
+     and (k.contract_type_id = ${PHONE_CONTRACT_TYPE_ID} or pp.insignia_id in (${CORP_INSIGNIAS.join(', ')}))
+     and not exists (select 1 from authentication_contracts y where y.contract_id = k.id)
+   order by k.id, s.selling_price desc nulls last)
+)`
 const BASE_FROM = `
-from authentication_contracts ac
+from ${BASE_SOURCE} ac
 left join contracts c on c.id = ac.contract_id
 left join contract_service_tags cst on cst.id = ac.service_tag_id
 left join service_products sp on sp.id = ac.service_product_id
@@ -50,6 +108,8 @@ left join contract_types pf on pf.id = c.contract_type_id
 left join people p on p.id = c.client_id
 left join people p2 on p2.id = c.seller_1_id
 where cst2.deleted is not true
+  and not (lower(btrim(coalesce(ac.city, ''))) in ${RADIO_CITIES_SQL}
+    and coalesce(c.id = any (array(${RADIO_CONTRACT_IDS})), false))
 `
 
 // ─── Connection Engine — equipamentos alocados ────────────────
@@ -355,10 +415,9 @@ where ${FIELD_SCOPE_ALL_STATUS}
 `
 
 // ─── Installation Engine — protocolos de instalação (ATV) ─────
-// Escopo da Instalação (decidido em 10/12/2026): conta o que vai a
-// campo.
-//  - Telefonia fica fora (atendimento remoto, sem visita nem equipamento), como
-//    na Manutenção.
+// Escopo da Instalação (10/12/2026, revisto em 23/12/2026): conta o que vai a
+// campo e a telefonia.
+//  - Telefonia passa a contar (23/12/2026): o segmento entrou no Health Score.
 //  - Tipo corporativo (CORP no código ou no título; ATV.EMP = Sebratel
 //    Empresas) só conta quando o protocolo foi agendado no campo. A maioria das
 //    ativações corporativas é feita pelo time interno (Comercial/Instalação
@@ -373,8 +432,8 @@ export const INST_PHONE_CODES = [
   'ATV.CLN.TEC.024', // TEC - Telefonia - Reativação
 ]
 const INST_TYPE_SCOPE = `it.code like 'ATV%'
-  and btrim(it.code) <> all(${sqlList(INST_PHONE_CODES)})
-  and (not (it.code ilike '%CORP%' or it.title ilike '%CORP%' or it.code like 'ATV.EMP%')
+  and (btrim(it.code) = any(${sqlList(INST_PHONE_CODES)})
+       or not (it.code ilike '%CORP%' or it.title ilike '%CORP%' or it.code like 'ATV.EMP%')
        or exists (select 1 from service_desk_slots sx where sx.pre_reserved_assignment_id = a.id))`
 const INST_WHERE = `
 where it.active is true and ${INST_TYPE_SCOPE}
@@ -501,6 +560,7 @@ const COHORT_BASE_COLUMNS = `
   p.id client_id, p.name client_name, p.gender client_gender, p.birth_date client_birth,
   p2.name seller_name, p2.gender seller_gender, p2.birth_date seller_birth, p2.created seller_admitted,
   c.contract_number, c.created created_contract, c.cancellation_date, c.cancellation_motive,
+  p.insignia_id,
   pf.title payment_form, sp.selling_price, sp.title plan_name,
   ${COHORT_ADDRESS_COLUMNS},
   -- C4/D7: só o TIPO de pessoa, nunca o documento (até 11 dígitos = PF, 12 a 14 = PJ)
@@ -572,9 +632,36 @@ select
   pf.title payment_form,
   sp.title plan_name, sp.selling_price,
   ac.city, ac.neighborhood, ac.street, ac.street_number, ac.state,
-  p.tx_id cpf_cnpj, p.phone, p.email, ac.lat, ac.lng
+  p.tx_id cpf_cnpj, p.phone, p.email, ac.lat, ac.lng,
+  p.insignia_id
 ${BASE_FROM}
 {{sampleClause}}
+`,
+  },
+  {
+    id: 'Q_PERSON_SEGMENT', engine: 'base', db: 'postgres',
+    title: 'Segmento por cliente (internet × telefonia)',
+    description: 'Para cada cliente com contrato não cancelado: tem internet (contrato com conexão) e tem telefonia (tipo 19). Alimenta o filtro de Segmento.',
+    params: [],
+    sql: `
+select c.client_id,
+  bool_or(c.contract_type_id is distinct from ${PHONE_CONTRACT_TYPE_ID} and x.contract_id is not null) has_internet,
+  bool_or(c.contract_type_id = ${PHONE_CONTRACT_TYPE_ID}) has_phone
+from contracts c
+left join (select distinct contract_id from authentication_contracts) x on x.contract_id = c.id
+where c.v_status <> 'Cancelado'
+group by c.client_id
+`,
+  },
+  {
+    id: 'Q_RADIO_CONTRACTS', engine: 'base', db: 'postgres',
+    title: 'Contratos de rádio (operação vendida)',
+    description: 'Contratos das 4 cidades vendidas cujo equipamento mais recente é antena. Usado para tirar as retiradas desses contratos.',
+    params: [],
+    sql: `
+select c.contract_number
+from contracts c
+where c.id = any (array(${RADIO_CONTRACT_IDS}))
 `,
   },
   {
@@ -1455,7 +1542,7 @@ with ultimo_evento_cancelamento as (
 ),
 -- Rádio confirmado pelo equipamento: antena (nome começa com ANTENA, ou AIR GRID,
 -- AIRGRID, NANO LOCO, POWERBEAM — não usar '%ANTENA%', que pega ONU "4 ANTENAS")
--- sem ONU, ou com a antena na alocação mais recente (maior assignment).
+-- sem ONU nem conversor de mídia, ou com a antena na alocação mais recente.
 radio_confirmado as (
   select cst.contract_id
   from patrimony_packing_list_items plis
@@ -1470,7 +1557,7 @@ radio_confirmado as (
   group by cst.contract_id
   having max(a.id) filter (where pat.title ilike 'ANTENA%'
                               or pat.title ilike any (array['%AIR GRID%', '%AIRGRID%', '%NANO%LOCO%', '%POWERBEAM%']))
-         > coalesce(max(a.id) filter (where pat.title ilike '%ONU%'), 0)
+         > coalesce(max(a.id) filter (where pat.title ilike any (array['%ONU%', '%CONVERSOR%M_DIA%'])), 0)
 )
 select distinct on (c.id) ${COHORT_BASE_COLUMNS}, uec.code cancellation_code,
   case when c.contract_type_id = 19 then 'telefonia' else 'fibra' end segment
