@@ -87,6 +87,17 @@ telefone — mas ao lado dele está sempre o `#número do contrato`. **Ao falar 
 volume, fale em contratos.** Comparar o número daqui com um relatório que conta
 pessoas dá diferença garantida e discussão desnecessária.
 
+### Filtros de Faturamento, Empresa, Segmento e Pessoa
+
+Ficam em todas as telas, ao lado de Contrato, Nome e Cidade. Eles **recortam**
+a base e não mudam a nota de ninguém. Empresa e Segmento olham o **cliente**
+(todos os contratos dele), Faturamento olha o contrato e Pessoa o documento
+do titular. Segmento é exclusivo: "Fibra" não inclui quem tem internet e
+telefonia, que fica em "Ambos".
+
+A Assertividade e os gráficos mensais não seguem os filtros. Regras completas
+em [docs/FILTROS_SEGMENTACAO.md](docs/FILTROS_SEGMENTACAO.md).
+
 ---
 
 ## 4. Como ler o Health Score
