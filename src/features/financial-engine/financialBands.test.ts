@@ -159,7 +159,9 @@ describe('entrada no módulo (26/12/2026)', () => {
     expect(inFinancialModule(contrato({ totalInvoices: 1, finInvoices: 0 } as any))).toBe(false)
     expect(inFinancialModule(contrato({ totalInvoices: 1, finInvoices: 1 } as any))).toBe(true)
     expect(inFinancialModule(contrato({ totalInvoices: 1, finInvoices: 0, trustReleases: 1 } as any))).toBe(true)
-    // snapshot antigo, sem finInvoices: vale o total emitido
+    // como a carga entrega: sem linha de fatura vencida, só as chaves
+    expect(inFinancialModule(contrato({ totalInvoices: 1, finTrustKey: 'nunca' } as any))).toBe(false)
+    // snapshot antigo, sem finInvoices nem finTrustKey: vale o total emitido
     expect(inFinancialModule(contrato({ totalInvoices: 3 }))).toBe(true)
   })
 })

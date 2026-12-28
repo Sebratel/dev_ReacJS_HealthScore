@@ -14,11 +14,12 @@ const clamp = (v: number, min = 0, max = 100) => Math.min(max, Math.max(min, Mat
  * Quem entra no módulo Financeiro (26/12/2026): fatura VENCIDA na janela móvel,
  * desbloqueio por confiança ou renegociação na janela. O contrato novo cuja
  * primeira fatura ainda não venceu fica fora (sem leitura não pontua) — antes
- * ele entrava só com a nota da forma de pagamento. Snapshot antigo, sem
- * finInvoices: cai no total de faturas emitidas.
+ * ele entrava só com a nota da forma de pagamento. A carga só grava finInvoices
+ * em quem tem fatura vencida; finTrustKey vem em todos. Sem as duas, o snapshot
+ * é anterior a esta regra e vale o total de faturas emitidas.
  */
-export function inFinancialModule(c: Pick<RealClient, 'totalInvoices' | 'trustReleases' | 'renegotiations'> & { finInvoices?: number }): boolean {
-  const faturas = typeof c.finInvoices === 'number' ? c.finInvoices : c.totalInvoices
+export function inFinancialModule(c: Pick<RealClient, 'totalInvoices' | 'trustReleases' | 'renegotiations'> & { finInvoices?: number; finTrustKey?: string | null }): boolean {
+  const faturas = c.finInvoices ?? (c.finTrustKey === undefined ? c.totalInvoices : 0)
   return faturas > 0 || c.trustReleases > 0 || c.renegotiations > 0
 }
 

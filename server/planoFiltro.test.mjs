@@ -31,13 +31,13 @@ const base = {
   plan: 'Plano', monthlyValue: 100, paymentForm: 'Boleto',
   city: 'Cidade', neighborhood: 'Bairro',
   // A engine financeira só pontua quem tem histórico de fatura
-  // (`totalInvoices > 0 || trustReleases > 0 || renegotiations > 0`). Sem
+  // (`finInvoices > 0 || trustReleases > 0 || renegotiations > 0`). Sem
   // isto a população sai vazia e o teste inteiro vira vácuo — foi o que
   // aconteceu na primeira versão.
   onTimeInvoices: 12, lateInvoices: 0, overdueInvoices: 0, totalInvoices: 12,
   renegotiations: 0, trustReleases: 0, equipment: [], onuStatusCounts: {},
   finWorstLateDays: 0, finWorstLateKey: '', finOnTimeKey: 'ed_antes',
-  finRenegKey: 'nunca', finTrustKey: 'nunca',
+  finInvoices: 12, finRenegKey: 'nunca', finTrustKey: 'nunca',
   protocolCount: 0, scheduleCount: 0, slaLateCount: 0, avgSlaDays: 0, reasons: [], technicians: [],
   installProtocols: 0, installScheduleCount: 0, installSlaLateCount: 0, installAvgSlaDays: 0,
   installSaleToScheduleDays: 0, installTechnicians: [],

@@ -30,7 +30,7 @@ const base = {
   onTimeInvoices: 12, lateInvoices: 0, overdueInvoices: 0, totalInvoices: 12,
   renegotiations: 0, trustReleases: 0, equipment: [], onuStatusCounts: {},
   finWorstLateDays: 45, finWorstLateKey: 'a45p', finOnTimeKey: null,
-  finRenegKey: 'nunca', finTrustKey: 'nunca',
+  finInvoices: 12, finRenegKey: 'nunca', finTrustKey: 'nunca',
 }
 // Coortes com ids distintos — a impressão digital da coorte entra na chave.
 const coorte = (marca, n = 250) =>
