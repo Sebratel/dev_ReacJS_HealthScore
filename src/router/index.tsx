@@ -15,10 +15,12 @@ const CommercialEnginePage  = lazy(() => import('@/features/commercial-engine/Co
 const ConnectionEnginePage  = lazy(() => import('@/features/connection-engine/ConnectionEnginePage'))
 const NetworkEnginePage         = lazy(() => import('@/features/network-engine/NetworkEnginePage'))
 const RelationshipEnginePage    = lazy(() => import('@/features/relationship-engine/RelationshipEnginePage'))
+const SupportEnginePage         = lazy(() => import('@/features/support-engine/SupportEnginePage'))
 const CancellationProfilesPage  = lazy(() => import('@/features/cancellation-profiles/CancellationProfilesPage'))
 const EquipmentWithdrawalPage   = lazy(() => import('@/features/equipment-withdrawal/EquipmentWithdrawalPage'))
 const ChurnForecastPage         = lazy(() => import('@/features/churn-forecast/ChurnForecastPage'))
 const ActionPlansPage           = lazy(() => import('@/features/action-plans/ActionPlansPage'))
+const ExceptionsPage            = lazy(() => import('@/features/exceptions/ExceptionsPage'))
 const SettingsPage              = lazy(() => import('@/features/settings/SettingsPage'))
 
 function PageLoader() {
@@ -78,10 +80,12 @@ export const createAppRouter = () => createBrowserRouter([
       { path: 'engine-conexao',         element: <PageSuspense><ConnectionEnginePage /></PageSuspense> },
       { path: 'engine-rede',            element: <PageSuspense><NetworkEnginePage /></PageSuspense> },
       { path: 'engine-relacionamento',  element: <PageSuspense><RelationshipEnginePage /></PageSuspense> },
+      { path: 'engine-suporte',         element: <PageSuspense><SupportEnginePage /></PageSuspense> },
       { path: 'perfis-cancelados',      element: <PageSuspense><CancellationProfilesPage /></PageSuspense> },
       { path: 'retiradas',              element: <PageSuspense><EquipmentWithdrawalPage /></PageSuspense> },
       { path: 'previsao-cancelamento',  element: <PageSuspense><ChurnForecastPage /></PageSuspense> },
       { path: 'planos-acao',            element: <PageSuspense><ActionPlansPage /></PageSuspense> },
+      { path: 'excecoes',               element: <PageSuspense><ExceptionsPage /></PageSuspense> },
       { path: 'configuracoes',          element: <RequireRole min="power_user"><PageSuspense><SettingsPage /></PageSuspense></RequireRole> },
       // Rotas antigas removidas → redireciona
       { path: 'clientes',               element: <Navigate to="/" replace /> },
