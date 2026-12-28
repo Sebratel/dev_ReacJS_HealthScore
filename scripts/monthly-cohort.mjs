@@ -27,6 +27,7 @@ import { makeMariaPool } from './db-maria.mjs'
 import { buildAsOfCohort, SIGNAL_WINDOW_DAYS } from './queries/asOfCohort.mjs'
 import { getEffectiveSql } from './queries/index.mjs'
 import { scoreAllClients } from '../server/engines.mjs'
+import { getOfficialConfig } from '../server/officialConfig.mjs'
 import { fimDoMes, mesesEntre, pontoMensal, resumirSerie, CODIGOS_NAO_CHURN } from '../server/monthlyCohort.mjs'
 import { DEFAULT_FINANCIAL_CONFIG } from '../src/features/financial-engine/financialConfig.ts'
 import { DEFAULT_COMMERCIAL_CONFIG } from '../src/features/commercial-engine/commercialConfig.ts'
@@ -35,6 +36,7 @@ import { DEFAULT_NETWORK_CONFIG } from '../src/features/network-engine/networkCo
 import { DEFAULT_FIELD_CONFIG } from '../src/features/field-engine/fieldConfig.ts'
 import { DEFAULT_INSTALLATION_CONFIG } from '../src/features/installation-engine/installationConfig.ts'
 import { DEFAULT_RELATIONSHIP_CONFIG } from '../src/features/relationship-engine/relationshipConfig.ts'
+import { DEFAULT_SUPPORT_CONFIG } from '../src/features/support-engine/supportConfig.ts'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
@@ -48,6 +50,7 @@ const OFFICIAL_CONFIGS = {
   field: DEFAULT_FIELD_CONFIG,
   installation: DEFAULT_INSTALLATION_CONFIG,
   relationship: DEFAULT_RELATIONSHIP_CONFIG,
+  support: DEFAULT_SUPPORT_CONFIG,
 }
 
 const arg = (nome, fallback = null) => {
@@ -179,7 +182,7 @@ for (const mes of meses) {
     continue
   }
 
-  const scored = scoreAllClients(base, { configs: OFFICIAL_CONFIGS, monthly: [] })
+  const scored = scoreAllClients(base, { configs: OFFICIAL_CONFIGS, weights: getOfficialConfig()?.moduleWeights, monthly: [] })
 
   // Desfecho: cancelamentos do mês SEGUINTE, por contrato.
   // Mês em curso: a janela vai do dia 1º até a foto mais recente de conexões,

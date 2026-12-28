@@ -22,21 +22,18 @@ import { makeAutoIspPool } from './db-autoisp.mjs'
 import { buildEffectiveQueries } from './queries/index.mjs'
 import { FROM_DATE, NON_BILLED_CONTRACT_TYPES } from './queries/registry.mjs'
 import { buildCohort } from './queries/cohort.mjs'
-// Roda sob tsx: a classificação de faixa de atraso vem da PRÓPRIA engine, para
-// ETL e score nunca discordarem sobre onde um corte cai.
-import { lateKeyOf } from '../src/features/financial-engine/financialEngine.ts'
-import { recurrenceKeyOf } from '../src/features/financial-engine/recurrence.ts'
-import { exposureMonths } from '../src/features/field-engine/exposure.ts'
+// Financeiro (FIN-01): as faixas saem do mesmo módulo para ativos e cancelados.
+import { applyFinancialRows } from './fin/financialJoin.mjs'
+import { exposureMonths, activeWindowStartFor, activeRefDate } from '../src/features/field-engine/exposure.ts'
 // M8/M12: jornada da 1ª instalação (horas úteis do BKO + A1 do uMov via Data Hub)
 import { computeJourneys, umovSalesSince } from './sla/journey.mjs'
 import { applyPonRelative, PON_MIN_PEERS } from './conn/ponRelative.mjs'
-import { applyNetworkRows } from './net/networkJoin.mjs'
+import { applyNetworkRows, windowMonths, ymOfDate, coveredMonths, LIFT_TOLERANCE_MONTHS } from './net/networkJoin.mjs'
 import { saleChannelKey, personTypeOf } from '../src/features/commercial-engine/commercialConfig.ts'
+import { wifiGenerationOf } from '../src/features/connection-engine/connectionConfig.ts'
 import { isCorpInsignia, clientSegmentOf } from '../src/utils/segmentation.ts'
 import { loadUmovIndex, createUmovMatcher } from './sla/umov.mjs'
-import {
-  TRUST_EVENTUAL, TRUST_RECORRENTE, RENEG_EVENTUAL, RENEG_RECORRENTE,
-} from '../src/features/financial-engine/financialConfig.ts'
+import { supportFromRow } from '../src/features/support-engine/supportRow.ts'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 // Snapshot gzipado. Caminho configurável por SNAPSHOT_OUT (o job noturno grava
@@ -71,9 +68,10 @@ const {
   Q_TOTALS, Q_BY_CITY, Q_PAYFORMS, Q_SAMPLE, Q_MONTHLY_OK,
   Q_COMM_CHANNEL, Q_COMM_SELLERS, Q_COMM_PLANS, Q_COMM_VALUES, Q_COMM_CITIES, Q_COMM_HOODS, Q_COMM_CGENDER, Q_COMM_SGENDER,
   Q_CONN_AGG, Q_CONN_MODELS,
-  Q_FIELD_PROT, Q_FIELD_SCHED, Q_FIELD_REASONS, Q_FIELD_REASON_LIST, Q_FIELD_TECH_LIST, Q_FIELD_IMPROD, Q_FIELD_CLIENT_REQ,
-  Q_INST_PROT, Q_INST_SCHED, Q_INST_TECH_LIST, Q_INST_IMPROD, Q_INST_JOURNEY, Q_UMOV_SALES,
+  Q_FIELD_PROT, Q_FIELD_SCHED, Q_FIELD_REASONS, Q_FIELD_REASON_LIST, Q_FIELD_TECH_LIST, Q_FIELD_IMPROD, Q_FIELD_CLIENT_REQ, Q_FIELD_PREVENT, Q_FIELD_REAG,
+  Q_INST_PROT, Q_INST_SCHED, Q_INST_TECH_LIST, Q_INST_IMPROD, Q_INST_REAG, Q_INST_JOURNEY, Q_UMOV_SALES,
   Q_REL_PROT, Q_REL_DIM, Q_REL_TYPE_LIST, Q_REL_ATT_LIST,
+  Q_SUP_PROT,
   Q_MARIA_SPLITTER, Q_MARIA_CSAT, Q_NET_INFRA, Q_NET_INFRA_CANCELLED,
   Q_INV_AGG, Q_INV_DIAS, Q_RENEG_AGG, Q_TRUST_AGG,
   Q_AUTOISP_ONU_STATUS, Q_AUTOISP_ONU_HEALTH, Q_AUTOISP_ONU_LAN, Q_AUTOISP_CPE, Q_AUTOISP_WIFI,
@@ -268,13 +266,13 @@ try {
       equipment: [],
       onuStatusCounts: {},
       protocolCount: 0, scheduleCount: 0, slaLateCount: 0, avgSlaDays: 0,
-      reasons: [], technicians: [], improdCodes: {}, installImprodCodes: {},
+      reasons: [], technicians: [], improdCodes: {}, installImprodCodes: {}, preventiveMonths: 0, reagProtocols: 0, installReagProtocols: 0,
       installProtocols: 0, installScheduleCount: 0, installSlaLateCount: 0,
       installAvgSlaDays: 0, installSaleToScheduleDays: 0, installTechnicians: [],
       relProtocolCount: 0, relRecurrenceDays: 0, relAvgOverageHours: 0,
       relCancelThreats: 0, relTypes: [], relAttendants: [],
       netSite: '', netConcentrator: '', netAccessPoint: '', netSplitter: '', netSplitterCode: '',
-      netSlot: '', netPon: '', netMassiveCount: 0, netAvgOfflineMin: 0, netAvgOverageMin: 0,
+      netSlot: '', netPon: '', netMassiveCount: 0, netMassiveMonths: [], netAvgOfflineMin: 0, netAvgOverageMin: 0,
     })
   }
   const clients = FULL ? Array.from(byClient.values()) : Array.from(byClient.values()).slice(0, SAMPLE_SIZE)
@@ -296,11 +294,18 @@ try {
   const massiveBySplitter = new Map()
   try {
     const [rows] = await maria.query(Q_MARIA_SPLITTER)
+    // splitter → mês (AAAA-MM) → somas do mês. A janela de 12 meses é
+    // aplicada por contrato em applyNetworkRows.
     for (const r of rows) {
-      massiveBySplitter.set(String(r.splitter_code), {
-        count: Number(r.massive_count),
-        offline: r.avg_offline_min != null ? Number(r.avg_offline_min) : 0,
-        overage: r.avg_overage_min != null ? Number(r.avg_overage_min) : 0,
+      if (!r.ym) continue
+      const code = String(r.splitter_code)
+      let byMonth = massiveBySplitter.get(code)
+      if (!byMonth) { byMonth = new Map(); massiveBySplitter.set(code, byMonth) }
+      byMonth.set(String(r.ym), {
+        count: Number(r.massive_count) || 0,
+        offlineSum: Number(r.offline_sum_min) || 0,
+        overageSum: Number(r.overage_sum_min) || 0,
+        overageN: Number(r.overage_n) || 0,
       })
     }
 
@@ -324,9 +329,23 @@ try {
       `${csat.compartilhados} em telefone dividido por mais de um contrato`,
     )
   } finally { await maria.end() }
-  const massiveCodes = Array.from(massiveBySplitter.keys())
-  const totalMassives = Array.from(massiveBySplitter.values()).reduce((a, v) => a + v.count, 0)
-  console.log(`Massivas (MariaDB): ${totalMassives} em ${massiveCodes.length} splitters.`)
+  // Totais da janela de 12 meses que termina no mês da carga (cabeçalho da tela).
+  // RG-08: mês da referência = mês do DIA ANTERIOR à carga (carga à meia-noite),
+  // igual à janela dos outros módulos; na carga de 01/01 ainda vale dezembro.
+  const massiveRefYm = activeRefDate().slice(0, 7)
+  const massiveWindow = new Set(windowMonths(massiveRefYm))
+  let totalMassives = 0, totalMassivesAll = 0, massiveFirstYm = ''
+  const massiveCodes = []
+  for (const [code, byMonth] of massiveBySplitter) {
+    let inWindow = 0
+    for (const [ym, m] of byMonth) {
+      totalMassivesAll += m.count
+      if (massiveWindow.has(ym)) inWindow += m.count
+      if (!massiveFirstYm || ym < massiveFirstYm) massiveFirstYm = ym
+    }
+    if (inWindow > 0) { totalMassives += inWindow; massiveCodes.push(code) }
+  }
+  console.log(`Massivas (MariaDB): ${totalMassives} em ${massiveCodes.length} splitters nos 12 meses até ${massiveRefYm} (${totalMassivesAll} no histórico, desde ${massiveFirstYm || '—'}).`)
 
   // AutoISP — quedas de PPPoE: mudanças de status da ONU agregadas por
   // contrato + status (cross-DB). Banco opcional: sem DB_AUTOISP_* no .env o
@@ -334,6 +353,16 @@ try {
   // é por contract_id (→ contract_number) com fallback em client_id.
   const onuByContract = new Map()
   const onuByClient = new Map()
+  // Dias (AAAA-MM-DD, Brasília) com cada status negativo — base da régua de 90
+  // dias das quedas de PPPoE (ver applyOnu).
+  const onuDaysByContract = new Map()
+  const onuDaysByClient = new Map()
+  const addDays = (map, id, status, dias) => {
+    const m = map.get(id) || {}
+    const set = m[status] || (m[status] = new Set())
+    for (const d of dias) set.add(d)
+    map.set(id, m)
+  }
   if (process.env.DB_AUTOISP_HOST) {
     // AutoISP é opcional e falhava em SILÊNCIO: se a query falhasse (ex.: banco
     // AutoISP ocupado/lento na janela da madrugada → timeout), o ETL seguia sem
@@ -369,6 +398,11 @@ try {
           const status = (r.new_status || '').trim()
           const qty = Number(r.qty) || 0
           if (!status || !qty) continue
+          const dias = r.dias ? String(r.dias).split(' ').filter(Boolean) : []
+          if (dias.length) {
+            if (r.contract_id != null) addDays(onuDaysByContract, String(r.contract_id), status, dias)
+            if (r.client_id != null) addDays(onuDaysByClient, String(r.client_id), status, dias)
+          }
           if (r.contract_id != null) {
             const m = onuByContract.get(String(r.contract_id)) || {}
             m[status] = (m[status] || 0) + qty
@@ -439,10 +473,13 @@ try {
           // motor, em connectionConfig.ts — o de-para mora num lugar só, e um
           // modelo novo aparece na tela como "Modelo não identificado" em vez
           // de exigir um ETL novo.
-          // Primeiro modelo não vazio: se o contrato tem dois CPEs, qualquer um
-          // serve para a geração do Wi-Fi (são do mesmo padrão na prática).
-          if (!c.connCpeModel) {
-            c.connCpeModel = (r.router_model_name || '').trim()
+          // Mais de um CPE no contrato: fica o de PIOR geração do Wi-Fi (decisão
+          // do PMO, 25/12/2026). Modelo não identificado não vence um conhecido.
+          const model = (r.router_model_name || '').trim()
+          const GEN_RANK = { n: 3, ac: 2, ax: 1, bridge: 0, desconhecido: -1 }
+          const rank = (m) => (m ? GEN_RANK[wifiGenerationOf(m)] ?? -1 : -2)
+          if (rank(model) > rank(c.connCpeModel)) {
+            c.connCpeModel = model
             c.connCpeFirmware = (r.firmware_version || '').trim()
           }
           hits.cpe++
@@ -478,10 +515,31 @@ try {
   } else {
     console.log('ONU (AutoISP): DB_AUTOISP_* ausentes no .env — sinal pulado.')
   }
+  // Régua das quedas de PPPoE (decidida com o PMO em 25/12/2026): dias com o
+  // evento numa janela de 90 dias — ativo, os 90 dias até a carga; cancelado,
+  // os 90 dias ANTES do cancelamento (senão o lift compararia épocas
+  // diferentes). Se a janela começa antes de FROM_DATE (início da consulta), o
+  // AutoISP não cobre o período e o contrato fica sem leitura (não pontua e
+  // fica fora do lift) — zero aí seria falso.
+  const ONU_DAY_STATUSES = ['power_fail', 'loss_signal', 'critical', 'warning']
+  const ONU_WINDOW = 90
+  const ymdShift = (ymd, days) => { const d = new Date(`${ymd}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10) }
+  const todayBr = new Date(Date.now() - 3 * 3600 * 1000).toISOString().slice(0, 10)
   const applyOnu = (c) => {
     // `clientId` agora é o contrato; o fallback do AutoISP vem por pessoa.
-    const m = (c.contractNumber && onuByContract.get(c.contractNumber)) || onuByClient.get(c.personId)
-    if (m) c.onuStatusCounts = { ...m }
+    const byContract = c.contractNumber && onuByContract.get(c.contractNumber)
+    const m = byContract || onuByClient.get(c.personId)
+    if (!m) return
+    c.onuStatusCounts = { ...m }
+    const end = c.cancellationDate ? ymdShift(c.cancellationDate, -1) : todayBr
+    const start = ymdShift(end, -(ONU_WINDOW - 1))
+    if (start < FROM_DATE) return
+    const days = (byContract ? onuDaysByContract.get(c.contractNumber) : onuDaysByClient.get(c.personId)) || {}
+    c.onuDays90 = Object.fromEntries(ONU_DAY_STATUSES.map((st) => {
+      let n = 0
+      for (const d of days[st] || []) if (d >= start && d <= end) n++
+      return [st, n]
+    }))
   }
 
   // Roda uma query numa conexão própria com statement_timeout maior que o do
@@ -505,7 +563,7 @@ try {
     }
   }
 
-  const [inv, invDias, reneg, trust, monthly, equip, fieldProt, fieldSched, fieldReasons, instProt, instSched, relProt, relDim, netInfra, fieldImprod, instImprod, fieldClientReq, instJourney, umovIndex] = await Promise.all([
+  const [inv, invDias, reneg, trust, monthly, equip, fieldProt, fieldSched, fieldReasons, instProt, instSched, relProt, relDim, netInfra, fieldImprod, instImprod, fieldClientReq, instJourney, umovIndex, supProt] = await Promise.all([
     pool.query(Q_INV_AGG, [contractNumbers]),
     pool.query(Q_INV_DIAS, [contractNumbers]),
     pool.query(Q_RENEG_AGG, [contractNumbers]),
@@ -569,11 +627,13 @@ try {
     })(),
     // A1 do uMov (Data Hub, token em DATAHUB_TOKEN). Sem token ou com falha: null.
     loadUmovIndex(),
+    // Suporte: conexão própria, prazo maior; se falhar, o módulo sai vazio e a carga segue.
+    queryWithOwnTimeout(Q_SUP_PROT, [contractNumbers], 'suporte (acionamentos remotos)', 'módulo Suporte fica vazio'),
   ])
   // Depois do bloco acima, com o pool livre: com ~20 queries em paralelo, as do
   // fim da fila esperavam mais que o connectionTimeoutMillis (15 s) por uma
   // conexão e falhavam (visto em 09/11/2026: canal de venda vazio na base ativa).
-  const [umovSales, commChannel] = await Promise.all([
+  const [umovSales, commChannel, fieldPrevent, fieldReag, instReag] = await Promise.all([
     // Todas as vendas desde 35 dias antes da janela (o ciclo do uMov vale 30 dias),
     // de qualquer status: regra "um pedido gera uma venda" do SLA BKO.
     pool.query(Q_UMOV_SALES, [umovSalesSince(FROM_DATE)]).catch((e) => {
@@ -585,13 +645,37 @@ try {
       console.warn(`  canal de venda (C6): falhou — ${e.message} (indicador fica sem dado)`)
       return { rows: [] }
     }),
+    // Preventivos executados (Manutenção, +10 por mês). Falha não derruba a carga.
+    pool.query(Q_FIELD_PREVENT, [contractNumbers]).catch((e) => {
+      console.warn(`  preventivos (Manutenção): falhou — ${e.message} (indicador fica sem dado)`)
+      return { rows: [] }
+    }),
+    // Reagendamentos sem improdutiva (lê os relatos): conexão própria; falha não derruba a carga.
+    queryWithOwnTimeout(Q_FIELD_REAG, [contractNumbers], 'reagendamentos (manutenção)', 'indicador fica zerado'),
+    queryWithOwnTimeout(Q_INST_REAG, [contractNumbers], 'reagendamentos (instalação)', 'indicador fica zerado'),
   ])
   console.log(`  vendas para o uMov (M8): ${umovSales.rows.length} · canal de venda (C6): ${commChannel.rows.length} contratos`)
+  for (const r of fieldPrevent.rows) {
+    const c = byContract.get(String(r.contract_number)); if (!c) continue
+    c.preventiveMonths = Number(r.meses)
+  }
+  console.log(`  preventivos executados (Manutenção): ${fieldPrevent.rows.length} contratos`)
+  for (const r of fieldReag.rows) {
+    const c = byContract.get(String(r.contract_number)); if (c) c.reagProtocols = Number(r.protocolos)
+  }
+  for (const r of instReag.rows) {
+    const c = byContract.get(String(r.contract_number)); if (c) c.installReagProtocols = Number(r.protocolos)
+  }
+  console.log(`  reagendamentos sem improdutiva: manutenção ${fieldReag.rows.length} · instalação ${instReag.rows.length} contratos`)
 
   // Network — infra (PG) de TODA a base × massivas (Maria) por splitter_code,
   // contrato a contrato (RD1, 10/12/2026: antes era por cliente e o contrato
   // somava as massivas dos splitters de todos os contratos do cliente).
-  const { withInfra, withMassive } = applyNetworkRows(netInfra.rows, byContract, massiveBySplitter)
+  // Ativos: cobertura de referência para o corte do lift dos cancelados.
+  const massiveActiveCovered = coveredMonths(massiveRefYm, massiveFirstYm)
+  const { withInfra, withMassive } = applyNetworkRows(
+    netInfra.rows, byContract, massiveBySplitter, () => massiveRefYm, { firstYm: massiveFirstYm, minCovered: 0 },
+  )
   console.log(`Network: ${withInfra}/${clients.length} contratos com infra · ${withMassive} em splitters afetados por massiva.`)
 
   // X1 — potência relativa à PON: precisa da potência (AutoISP, acima) e da
@@ -612,9 +696,12 @@ try {
     // Sem protocolo encerrado (só em aberto) não há leitura de Média de SLA: null, não pontua.
     c.avgSlaDays = r.avg_sla_days != null ? Number(r.avg_sla_days) : null
   }
-  // M2: meses de exposição da janela de protocolos (de max(contrato, FROM_DATE) até agora).
-  const exposureEnd = new Date()
-  for (const c of byContract.values()) c.protocolExposureMonths = exposureMonths(c.contractDate, FROM_DATE, exposureEnd)
+  // M2: meses de exposição da janela de protocolos (RG-01: de max(contrato,
+  // início da janela móvel) até agora).
+  // RG-08: referência = dia anterior à carga (fim da janela, inclusive).
+  const exposureEnd = activeRefDate()
+  const exposureStart = activeWindowStartFor(exposureEnd)
+  for (const c of byContract.values()) c.protocolExposureMonths = exposureMonths(c.contractDate, exposureStart, exposureEnd)
   for (const r of fieldClientReq.rows) {
     const c = byContract.get(String(r.contract_number)); if (!c) continue
     c.clientReq = {
@@ -682,6 +769,9 @@ try {
     c.relAvgOverageHours = r.avg_overage_hours != null ? Number(r.avg_overage_hours) : 0
     c.relCancelThreats = Number(r.cancel_threats)
   }
+  for (const r of supProt.rows) {
+    const c = byContract.get(String(r.contract_number)); if (c) c.support = supportFromRow(r)
+  }
   for (const r of relDim.rows) {
     const c = byContract.get(String(r.contract_number)); if (!c) continue
     c.relTypes = (r.protocol_types || []).filter(Boolean).map((x) => String(x).trim())
@@ -695,46 +785,13 @@ try {
     c.overdueInvoices = Number(r.overdue_invoices)
     c.totalInvoices = Number(r.total_invoices)
   }
-  // Faixas do Financeiro. A classificação usa `lateKeyOf` da própria engine —
-  // os cortes vivem num lugar só, senão ETL e score divergem no primeiro ajuste.
-  for (const r of invDias.rows) {
-    const c = byContract.get(String(r.contract_number)); if (!c) continue
-    const dias = r.pior_atraso_dias != null ? Number(r.pior_atraso_dias) : null
-    c.finWorstLateDays = dias
-    c.finWorstLateKey = lateKeyOf(dias)
-    c.finPaidBefore = Number(r.pagas_antes) || 0
-    c.finPaidOnDay = Number(r.pagas_no_dia) || 0
-    // Predominância decide o perfil: quem tem 20 faturas pagas antes e 1 no dia
-    // é "paga antes". Empate cai para o comportamento mais conservador.
-    c.finOnTimeKey = c.finPaidBefore + c.finPaidOnDay === 0
-      ? null
-      : (c.finPaidBefore > c.finPaidOnDay ? 'antes' : 'no_dia')
-  }
-  // Recorrência: a classificação (meses consecutivos = recorrente) vem de
-  // recurrence.ts, a mesma que a engine usa. O SQL entrega só os meses.
-  const RENEG_ESC = { eventual: RENEG_EVENTUAL, recorrente: RENEG_RECORRENTE }
-  const TRUST_ESC = { eventual: TRUST_EVENTUAL, recorrente: TRUST_RECORRENTE }
-  for (const r of reneg.rows) {
-    const c = byContract.get(String(r.contract_number)); if (!c) continue
-    c.renegotiations = Number(r.renegotiations)
-    const rec = recurrenceKeyOf(r.meses ?? [], RENEG_ESC)
-    c.finRenegKey = rec.key
-    c.finRenegMeses = rec.meses
-  }
-  for (const r of trust.rows) {
-    const c = byContract.get(String(r.contract_number)); if (!c) continue
-    c.trustReleases = Number(r.trust_releases)
-    const rec = recurrenceKeyOf(r.meses ?? [], TRUST_ESC)
-    c.finTrustKey = rec.key
-    c.finTrustMeses = rec.meses
-  }
-  // Quem NÃO apareceu nas queries acima nunca usou — e "nunca" vale +50, então
-  // precisa de chave explícita. Sem isto, não-uso ficaria indistinguível de
-  // dado ausente e perderia o bônus.
-  for (const c of clients) {
-    if (c.finRenegKey === undefined) c.finRenegKey = 'nunca'
-    if (c.finTrustKey === undefined) c.finTrustKey = 'nunca'
-  }
+  // Financeiro (FIN-01, 26/12/2026): janela da RG-01 — 12 meses fechados + o mês corrente, até a referência
+  // fatura pelo vencimento, desbloqueio uma vez por fatura, bloqueio
+  // de conta já paga (P-1) anulado. Mesma função na coorte de cancelados.
+  applyFinancialRows(byContract, { inv: invDias.rows, trust: trust.rows, reneg: reneg.rows })
+  const finComAtraso = clients.filter((c) => c.finWorstLateKey).length
+  const finFalhas = clients.reduce((a, c) => a + (c.finTrustFalhas || 0), 0)
+  console.log(`Financeiro: ${finComAtraso}/${clients.length} com atraso na janela de 12 meses · ${finFalhas} desbloqueio(s) de bloqueio indevido anulado(s).`)
 
   for (const c of clients) applyOnu(c)
   const withOnu = clients.filter((c) => Object.keys(c.onuStatusCounts).length > 0).length
@@ -764,7 +821,8 @@ try {
     // ONU dos cancelados — mesmo mapa do AutoISP, casado por contrato/cliente.
     for (const c of cancelledClients) applyOnu(c)
     const cancWithOnu = cancelledClients.filter((c) => Object.keys(c.onuStatusCounts || {}).length > 0).length
-    if (onuByContract.size || onuByClient.size) console.log(`Cancelados/ONU: ${cancWithOnu}/${cancelledClients.length} com mudanças de status.`)
+    const cancWithWindow = cancelledClients.filter((c) => c.onuDays90).length
+    if (onuByContract.size || onuByClient.size) console.log(`Cancelados/ONU: ${cancWithOnu}/${cancelledClients.length} com mudanças de status · ${cancWithWindow} com a janela de 90 dias coberta.`)
 
     // Rede dos cancelados — infra via occurrences (histórico, sobrevive ao
     // cancelamento) para TODA a coorte × massivas (MariaDB, já em memória).
@@ -775,7 +833,16 @@ try {
       try {
         const netC = await pool.query(Q_NET_INFRA_CANCELLED, [cancContracts])
         // Mesma regra dos ativos (por contrato).
-        const { withInfra: cWithInfra } = applyNetworkRows(netC.rows, byCancContract, massiveBySplitter)
+        // Janela de 12 meses até o mês do cancelamento.
+        // Lift: só entra o cancelado cuja janela cobre pelo menos
+        // (cobertura dos ativos − LIFT_TOLERANCE_MONTHS) meses de histórico.
+        const cancMinCovered = Math.max(0, massiveActiveCovered - LIFT_TOLERANCE_MONTHS)
+        const { withInfra: cWithInfra } = applyNetworkRows(
+          netC.rows, byCancContract, massiveBySplitter, (c) => ymOfDate(c.cancellationDate) || massiveRefYm,
+          { firstYm: massiveFirstYm, minCovered: cancMinCovered },
+        )
+        const cCovered = cancelledClients.filter((c) => c.netMassiveCovered && c.netSplitterCode).length
+        console.log(`Cancelados/Rede (massivas): ${cCovered} com splitter e janela coberta (≥ ${cancMinCovered} meses de histórico desde ${massiveFirstYm || '—'}) entram no lift.`)
         console.log(`Cancelados/Rede: ${cWithInfra}/${cancelledClients.length} com infra.`)
       } catch (e) { console.warn('Cancelados/Rede: falha —', e.message) }
     }

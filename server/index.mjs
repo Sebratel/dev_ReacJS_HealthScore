@@ -35,10 +35,12 @@ import {
   canEditSector, canEditQueryGroup, editableQueryGroups, hasAllSectors,
   SECTORS, SECTOR_LABELS,
 } from './roles.mjs'
-import { getOfficialConfig, setOfficialConfigs, setOfficialThresholds, mergeConfigsWithScope } from './officialConfig.mjs'
+import { getOfficialConfig, setOfficialConfigs, setOfficialThresholds, setOfficialModuleWeights, mergeConfigsWithScope } from './officialConfig.mjs'
 import { withDefaults } from './engineDefaults.mjs'
 import { runChurnForecast } from './churnForecast.mjs'
 import { actionPlanRoutes } from './actionPlans/routes.mjs'
+import { rotasExcecoes } from './excecoes/rotas.mjs'
+import { agendar as agendarExcecoes } from './excecoes/servico.mjs'
 import { getPlanState } from './actionPlans/planState.mjs'
 import { createRequireAuth, authRoutes } from './auth.mjs'
 import { hubSsoConfigured, hubOnlyActive, hubOnlyIgnored } from './hubSso.mjs'
@@ -97,7 +99,7 @@ app.get('/api/me', requireAuth(), (req, res) => {
 //   • gestão de usuários → admin.
 app.get('/api/config', requireAuth(), (_req, res) => {
   const o = getOfficialConfig()
-  res.json({ configs: o?.configs ?? null, thresholds: o?.thresholds ?? null, updatedAt: o?.updatedAt ?? null, updatedBy: o?.updatedBy ?? null })
+  res.json({ configs: o?.configs ?? null, thresholds: o?.thresholds ?? null, moduleWeights: o?.moduleWeights ?? null, moduleWeightsHistory: o?.moduleWeightsHistory ?? [], updatedAt: o?.updatedAt ?? null, updatedBy: o?.updatedBy ?? null })
 })
 
 // O front manda o store inteiro (as 7 engines). O merge decide o que entra:
@@ -124,6 +126,16 @@ app.put('/api/config/thresholds', requireAuth({ minRole: 'admin' }), (req, res) 
   try {
     const saved = setOfficialThresholds(req.body?.thresholds, req.user.email)
     res.json({ ok: true, updatedAt: saved.updatedAt, updatedBy: saved.updatedBy })
+  } catch (e) {
+    res.status(400).json({ error: e.message })
+  }
+})
+
+// Pesos dos módulos na nota geral: globais como as faixas, só admin.
+app.put('/api/config/weights', requireAuth({ minRole: 'admin' }), (req, res) => {
+  try {
+    const saved = setOfficialModuleWeights(req.body?.weights, req.user.email)
+    res.json({ ok: true, moduleWeights: saved.moduleWeights, moduleWeightsHistory: saved.moduleWeightsHistory })
   } catch (e) {
     res.status(400).json({ error: e.message })
   }
@@ -207,6 +219,7 @@ app.post('/api/dashboard', requireAuth(), async (req, res) => {
       // a forma dos indicadores vem de cá. Ver server/engineDefaults.mjs.
       configs: withDefaults(official?.configs ?? b.configs),
       thresholds: official?.thresholds ?? b.thresholds,
+      weights: official?.moduleWeights,
       monthly: getDataset()?.monthly || [],
       name: b.name, contract: b.contract, city: b.city, classification: b.classification, topN: b.topN,
       ...parseSegmentation(b),
@@ -245,6 +258,7 @@ app.post('/api/engine/:key', requireAuth(), async (req, res) => {
       monthly: getDataset()?.monthly || [],
       page: b.page, pageSize: b.pageSize,
       name: b.name, contract: b.contract, city: b.city, classification: b.classification,
+      team: b.team,
       ...parseSegmentation(b),
       sortKey: b.sortKey, sortDir: b.sortDir,
       emPlano: plano.emPlano, creditos: plano.creditos,
@@ -484,6 +498,9 @@ app.get('/api/cancelled-clients', requireAuth(), (req, res) => {
 // /status responde "indisponível" e a tela explica o que falta.
 app.use('/api', actionPlanRoutes(requireAuth))
 
+// ─── Painel de Exceções (falhas de processo) ──────────────────
+app.use('/api', rotasExcecoes(requireAuth))
+
 // Migrations no boot: o deploy é pelo Portainer, onde não há passo de "rodar
 // o migrate" antes de subir. É idempotente (schema_migrations decide o que
 // falta) e NÃO derruba a API se falhar — o resto do sistema não depende deste
@@ -505,6 +522,7 @@ async function migrateOnBoot() {
 
 app.listen(PORT, () => {
   void migrateOnBoot()
+  agendarExcecoes()
   console.log(`ChurnIQ API ouvindo em :${PORT}`)
   console.log(`  domínio permitido: @${ALLOWED_DOMAIN}`)
   console.log(`  entrada pelo Hub Apps: ${hubSsoConfigured() ? 'ligada' : 'desligada (HUB_SSO_SECRET/HUB_APP_ID vazios)'} · só pelo Hub: ${hubOnlyActive() ? 'SIM (Google recusado para todos)' : 'não'}`)

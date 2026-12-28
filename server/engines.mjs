@@ -8,20 +8,25 @@
 // Rede entra normalmente aqui (a materialização tem os campos de rede da base
 // ativa); o coorte de CANCELADOS de rede é que segue segurado, na outra tela.
 // ─────────────────────────────────────────────────────────────────────────
-import { buildFinancialEngineData } from '../src/features/financial-engine/financialEngine.ts'
+import { buildFinancialEngineData, inFinancialModule } from '../src/features/financial-engine/financialEngine.ts'
 import { buildCommercialEngineData } from '../src/features/commercial-engine/commercialEngine.ts'
 import { buildConnectionEngineData } from '../src/features/connection-engine/connectionEngine.ts'
 import { buildNetworkEngineData } from '../src/features/network-engine/networkEngine.ts'
 import { buildFieldEngineData } from '../src/features/field-engine/fieldEngine.ts'
 import { buildInstallationEngineData } from '../src/features/installation-engine/installationEngine.ts'
 import { buildRelationshipEngineData } from '../src/features/relationship-engine/relationshipEngine.ts'
+import { buildSupportEngineData } from '../src/features/support-engine/supportEngine.ts'
 import { applyHealthThresholds, DEFAULT_HEALTH_THRESHOLDS, scoreToHealthClass } from '../src/utils/health.ts'
+import { resolveWeights, weightedHealth } from '../src/utils/moduleWeights.ts'
 import { applySegmentation, hasSegmentation, parseSegmentation, segmentationKey } from '../src/utils/segmentation.ts'
 import { getVersion } from './dataset.mjs'
 
 const ENGINES = {
-  financial:    { base: (c) => c.totalInvoices > 0 || c.trustReleases > 0 || c.renegotiations > 0, build: buildFinancialEngineData, wantsMonthly: true },
-  commercial:   { base: () => true, build: buildCommercialEngineData },
+  // Financeiro: fatura vencida na janela, desbloqueio ou renegociação (inFinancialModule).
+  financial:    { base: inFinancialModule, build: buildFinancialEngineData, wantsMonthly: true },
+  // Comercial: a amostra mínima de Cidade/Bairro (D6-3) é medida na base ativa
+  // inteira (areaBase), não no recorte da segmentação.
+  commercial:   { base: () => true, build: buildCommercialEngineData, areaBase: true },
   // Conexão: entra quem tem equipamento, quedas de PPPoE OU leitura de enlace
   // (óptica / porta LAN / CPE). Sem a última condição, o cliente com sinal
   // péssimo mas sem equipamento cadastrado ficava de fora da engine inteira.
@@ -31,9 +36,15 @@ const ENGINES = {
   // A improdutiva de protocolo cancelado conta (M6, PMO P13), mas o protocolo
   // cancelado não entra na contagem (M10); sem a segunda condição, o contrato
   // cuja única visita foi essa ficava fora do módulo e a improdutiva sumia.
-  field:        { base: (c) => c.protocolCount > 0 || Object.keys(c.improdCodes || {}).length > 0, build: buildFieldEngineData },
-  installation: { base: (c) => c.installProtocols > 0, build: buildInstallationEngineData },
+  field:        { base: (c) => c.protocolCount > 0 || Object.keys(c.improdCodes || {}).length > 0 || (c.preventiveMonths || 0) > 0, build: buildFieldEngineData },
+  // Instalação: mesma regra da Manutenção (decisão de 27/12/2026): entra quem tem
+  // protocolo no escopo OU improdutiva registrada. Sem a segunda condição, o
+  // contrato cuja única instalação foi cancelada depois de uma visita improdutiva
+  // ficava fora do módulo e a improdutiva sumia (nenhum caso nas cargas de dezembro).
+  installation: { base: (c) => c.installProtocols > 0 || Object.keys(c.installImprodCodes || {}).length > 0, build: buildInstallationEngineData },
   relationship: { base: (c) => c.relProtocolCount > 0, build: buildRelationshipEngineData },
+  // Suporte: entra quem tem falha contada; só pedido não coloca o contrato no módulo.
+  support:      { base: (c) => (c.support?.contacts ?? 0) > 0, build: buildSupportEngineData },
 }
 
 export const ENGINE_KEYS = Object.keys(ENGINES)
@@ -59,7 +70,7 @@ const contadores = { acertos: 0, erros: 0, despejos: 0 }
 
 // Custo aproximado de uma entrada, AMOSTRANDO o próprio dado.
 //
-// Medido nas 7 engines em 21/12/2026: o que a entrada retém no heap fica
+// Medido nas 8 engines em 21/12/2026: o que a entrada retém no heap fica
 // entre 0,96x e 1,15x do tamanho em JSON dos scores — dispersão de só 1,20x,
 // mesmo com populações de 22 mil a 86 mil e formas de indicador diferentes.
 // Por isso amostra, em vez de guardar um bytes-por-cliente fixo: a constante
@@ -157,7 +168,9 @@ function scoredEngineData(key, clients, config, thresholds, monthly, seg = parse
   const population = applySegmentation(clients, seg).filter(eng.base)
   const cities = Array.from(new Set(population.map((c) => c.city).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'pt-BR'))
   // A série mensal é da base inteira e não se recorta: com filtro, sai vazia.
-  const data = eng.wantsMonthly ? eng.build(population, config, hasSegmentation(seg) ? [] : monthly) : eng.build(population, config)
+  const data = eng.wantsMonthly
+    ? eng.build(population, config, hasSegmentation(seg) ? [] : monthly)
+    : eng.build(population, config, eng.areaBase ? { areaBase: clients } : undefined)
   const entry = { population, data, cities }
   guardar(cacheK, entry)
   return entry
@@ -172,6 +185,7 @@ const ENGINE_META = {
   field: { label: 'Campo', route: '/manutencao' },
   installation: { label: 'Instalação', route: '/engine-instalacao' },
   relationship: { label: 'Relacionamento', route: '/engine-relacionamento' },
+  support: { label: 'Suporte', route: '/engine-suporte' },
 }
 
 // Pontua uma engine sobre a base materializada e devolve a página + agregados.
@@ -205,6 +219,10 @@ export function runEngine(key, opts = {}) {
     }
   }
   let scores = allowIds ? data.scores.filter((s) => allowIds.has(s.customerId)) : data.scores
+
+  // Suporte: recorte por equipe. Só esconde contratos; a nota segue pelo total.
+  if (key === 'support' && opts.team === 'cor') scores = scores.filter((s) => s.corCount > 0)
+  if (key === 'support' && opts.team === 'suporte') scores = scores.filter((s) => s.supportCount > 0)
 
   // Distribuição sobre o conjunto filtrado (pré-filtro de classificação).
   const analyzed = scores.length
@@ -282,6 +300,7 @@ export function runEngine(key, opts = {}) {
 // com a config oficial. Reaproveita o cache de scoredEngineData.
 export function scoreAllClients(clients, opts = {}) {
   const { configs = {}, thresholds, monthly = [] } = opts
+  const weights = resolveWeights(opts.weights)
   const seg = parseSegmentation(opts.segmentation)
   applyHealthThresholds(thresholds && typeof thresholds === 'object' ? thresholds : DEFAULT_HEALTH_THRESHOLDS)
 
@@ -292,8 +311,8 @@ export function scoreAllClients(clients, opts = {}) {
     const { data } = scoredEngineData(key, clients, cfg, thresholds, monthly, seg)
     for (const s of data.scores) {
       let e = byClient.get(s.customerId)
-      if (!e) { e = { customerId: s.customerId, sum: 0, count: 0, byEngine: {} }; byClient.set(s.customerId, e) }
-      e.sum += s.healthScore; e.count++
+      if (!e) { e = { customerId: s.customerId, items: [], byEngine: {} }; byClient.set(s.customerId, e) }
+      e.items.push({ key, score: s.healthScore })
       e.byEngine[key] = Math.round(s.healthScore)
     }
   }
@@ -301,14 +320,14 @@ export function scoreAllClients(clients, opts = {}) {
   const clientById = new Map(clients.map((c) => [c.clientId, c]))
   const out = []
   for (const e of byClient.values()) {
-    const overall = Math.round(e.sum / Math.max(1, e.count))
+    const overall = weightedHealth(e.items, weights)
     const c = clientById.get(e.customerId)
     out.push({
       clientId: e.customerId,
       contractNumber: c?.contractNumber || '',
       overall,
       classification: scoreToHealthClass(overall),
-      enginesPresent: e.count,
+      enginesPresent: e.items.length,
       byEngine: e.byEngine,
     })
   }
@@ -328,7 +347,7 @@ export function scoreEngineAllClients(key, opts = {}) {
   return data.scores
 }
 
-// ─── Dashboard / IA — roda as 7 engines e combina o risco por cliente ──
+// ─── Dashboard / IA — roda as 8 engines e combina o risco por cliente ──
 // Substitui o cálculo client-side (useEngineSummaries + buildClientRiskRanking)
 // que hoje roda no navegador sobre a base inteira.
 export function runDashboard(clients, opts = {}) {
@@ -342,6 +361,7 @@ export function runDashboard(clients, opts = {}) {
   } = opts
   applyHealthThresholds(thresholds && typeof thresholds === 'object' ? thresholds : DEFAULT_HEALTH_THRESHOLDS)
 
+  const weights = resolveWeights(opts.weights)
   const summaries = []
   const byClient = new Map()
   const seg = parseSegmentation(opts)
@@ -364,8 +384,7 @@ export function runDashboard(clients, opts = {}) {
 
     for (const s of data.scores) {
       let e = byClient.get(s.customerId)
-      if (!e) { e = { customerId: s.customerId, customerName: s.customerName, city: s.city, plan: s.plan, monthlyValue: s.monthlyValue, sum: 0, count: 0, byEngine: [] }; byClient.set(s.customerId, e) }
-      e.sum += s.healthScore; e.count++
+      if (!e) { e = { customerId: s.customerId, customerName: s.customerName, city: s.city, plan: s.plan, monthlyValue: s.monthlyValue, byEngine: [] }; byClient.set(s.customerId, e) }
       e.byEngine.push({ key, label: ENGINE_META[key].label, healthScore: s.healthScore, classification: s.classification })
     }
   }
@@ -374,16 +393,16 @@ export function runDashboard(clients, opts = {}) {
   // — anexado ao ranking p/ o filtro por nº de contrato funcionar.
   const clientById = new Map(clients.map((c) => [c.clientId, c]))
 
-  // Ranking combinado (health médio dos módulos em que o cliente aparece).
+  // Ranking combinado (média ponderada dos módulos em que o cliente aparece).
   const ranking = []
   for (const e of byClient.values()) {
-    const overallHealth = Math.round(e.sum / Math.max(1, e.count))
+    const overallHealth = weightedHealth(e.byEngine.map((b) => ({ key: b.key, score: b.healthScore })), weights)
     const overallChurnRisk = 100 - overallHealth
     ranking.push({
       customerId: e.customerId, customerName: e.customerName, city: e.city, plan: e.plan, monthlyValue: e.monthlyValue,
       contractNumber: clientById.get(e.customerId)?.contractNumber || '',
       overallHealth, overallChurnRisk, classification: scoreToHealthClass(overallHealth),
-      revenueRisk: (overallChurnRisk / 100) * e.monthlyValue, enginesPresent: e.count, byEngine: e.byEngine,
+      revenueRisk: (overallChurnRisk / 100) * e.monthlyValue, enginesPresent: e.byEngine.length, byEngine: e.byEngine,
       // O crédito de plano anda AO LADO do score medido, nunca somado dentro
       // dele: `overallHealth` e `classification` continuam vindo só das
       // engines. Quem exibe mostra os dois; quem rankeia usa o medido.
@@ -453,11 +472,11 @@ export function runDashboard(clients, opts = {}) {
   // Módulo sem contrato no recorte (ex.: Financeiro com "Não faturado") não entra
   // na média: o score 0 dele é ausência de dado, não risco.
   const scored = summaries.filter((s) => s.analyzed > 0)
-  const globalHealth = scored.length ? Math.round(scored.reduce((a, s) => a + s.avgHealthScore, 0) / scored.length) : 0
+  const globalHealth = weightedHealth(scored.map((s) => ({ key: s.key, score: s.avgHealthScore })), weights)
   const cities = Array.from(new Set(base.map((c) => c.city).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'pt-BR'))
 
   return {
-    summaries, globalHealth,
+    summaries, globalHealth, moduleWeights: weights,
     ranking: { ...stats, visibleTotal: visible.length, hiddenByPlan, top: topWithSignals, radar },
     baseCounts, cities,
     // Totais do recorte; sem filtro a tela segue com os da carga.

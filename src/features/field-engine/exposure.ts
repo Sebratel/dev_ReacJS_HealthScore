@@ -12,8 +12,31 @@
 export const MIN_EXPOSURE_MONTHS = 1
 const DAYS_PER_MONTH = 30.44
 
-// Espelha FROM_DATE de scripts/queries/registry.mjs (teste garante igualdade).
-export const PROTOCOL_WINDOW_START = '2026-01-01'
+// RG-01 (PMO, 26/12/2026): janela móvel de 12 meses fechados mais o mês em
+// andamento. O início é o dia 1º do 12º mês antes do mês do DIA SEGUINTE à
+// referência: o mês mais antigo só sai quando o mês corrente fecha (espelha
+// winStart de scripts/queries/registry.mjs; o teste garante a igualdade).
+// Ex.: referência 15/01/2027 → 2026-01-01; 31/01/2027 → 2026-02-01.
+// Nos ativos vale também o piso WINDOW_FLOOR (activeWindowStartFor).
+export const WINDOW_MONTHS = 12
+export const WINDOW_FLOOR = '2026-01-01'
+/** Referência da carga dos ativos (RG-08): o dia anterior, no fuso de Brasília. */
+export function activeRefDate(now: Date = new Date()): string {
+  const d = new Date(now.getTime() - 86_400_000)
+  return d.toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' })
+}
+export function windowStartFor(ref: string | Date): string {
+  const s = ref instanceof Date ? ref.toISOString().slice(0, 10) : String(ref).slice(0, 10)
+  const next = new Date(`${s}T00:00:00Z`)
+  next.setUTCDate(next.getUTCDate() + 1)
+  const d = new Date(Date.UTC(next.getUTCFullYear(), next.getUTCMonth() - WINDOW_MONTHS, 1))
+  return d.toISOString().slice(0, 10)
+}
+/** Início da janela dos ATIVOS: a regra da RG-01 com o piso WINDOW_FLOOR. */
+export function activeWindowStartFor(ref: string | Date): string {
+  const w = windowStartFor(ref)
+  return w < WINDOW_FLOOR ? WINDOW_FLOOR : w
+}
 
 const toTime = (d: string | Date) => (d instanceof Date ? d.getTime() : new Date(d.length === 10 ? `${d}T00:00:00Z` : d).getTime())
 
@@ -34,7 +57,8 @@ export function protocolsPerMonth(count: number, exposure: number): number {
 /** Exposição do cliente: a calculada pela carga; sem ela (snapshot antigo), estima até hoje. */
 export function clientExposureMonths(c: { protocolExposureMonths?: number; contractDate: string | null }): number {
   if (typeof c.protocolExposureMonths === 'number') return c.protocolExposureMonths
-  return exposureMonths(c.contractDate, PROTOCOL_WINDOW_START, new Date())
+  const ref = activeRefDate()
+  return exposureMonths(c.contractDate, activeWindowStartFor(ref), ref)
 }
 
 export function clientProtocolRate(c: { protocolCount: number; protocolExposureMonths?: number; contractDate: string | null }): number {

@@ -9,6 +9,7 @@ import {
   InstallationEngineConfig, InstallationIndicatorKey, InstallationIndicatorConfig,
   RelationshipEngineConfig, RelationshipIndicatorKey, RelationshipIndicatorConfig,
   NetworkEngineConfig, NetworkIndicatorKey, NetworkIndicatorConfig,
+  SupportEngineConfig, SupportIndicatorKey, SupportIndicatorConfig,
 } from '@/types'
 import { cloneDefaultFinancialConfig } from '@/features/financial-engine/financialConfig'
 import { cloneDefaultCommercialConfig } from '@/features/commercial-engine/commercialConfig'
@@ -16,6 +17,7 @@ import { cloneDefaultConnectionConfig } from '@/features/connection-engine/conne
 import { cloneDefaultFieldConfig } from '@/features/field-engine/fieldConfig'
 import { cloneDefaultInstallationConfig } from '@/features/installation-engine/installationConfig'
 import { cloneDefaultRelationshipConfig } from '@/features/relationship-engine/relationshipConfig'
+import { cloneDefaultSupportConfig } from '@/features/support-engine/supportConfig'
 import { cloneDefaultNetworkConfig } from '@/features/network-engine/networkConfig'
 import { HealthThresholds, DEFAULT_HEALTH_THRESHOLDS, applyHealthThresholds } from '@/utils/health'
 
@@ -94,6 +96,12 @@ interface AppState {
   syncRelationshipLists: (lists: Partial<Record<RelationshipIndicatorKey, IndexEntry[]>>) => void
   resetRelationshipConfig: () => void
 
+  // ─── Configuração da Support Engine (persistida) ───
+  supportConfig: SupportEngineConfig
+  updateSupportIndicator: (key: SupportIndicatorKey, patch: Partial<SupportIndicatorConfig>) => void
+  updateSupportIndex: (key: SupportIndicatorKey, indexKey: string, points: number) => void
+  resetSupportConfig: () => void
+
   // ─── Configuração da Network Engine (persistida) ───
   networkConfig: NetworkEngineConfig
   updateNetworkIndicator: (key: NetworkIndicatorKey, patch: Partial<NetworkIndicatorConfig>) => void
@@ -141,6 +149,7 @@ export const useAppStore = create<AppState>()(
           if (c.field) patch.fieldConfig = mergeIndicatorConfig(cloneDefaultFieldConfig(), c.field)
           if (c.installation) patch.installationConfig = mergeIndicatorConfig(cloneDefaultInstallationConfig(), c.installation)
           if (c.relationship) patch.relationshipConfig = mergeIndicatorConfig(cloneDefaultRelationshipConfig(), c.relationship)
+          if (c.support) patch.supportConfig = mergeIndicatorConfig(cloneDefaultSupportConfig(), c.support)
           if (official.thresholds) patch.healthThresholds = { ...DEFAULT_HEALTH_THRESHOLDS, ...official.thresholds }
           return patch
         }),
@@ -303,7 +312,8 @@ export const useAppStore = create<AppState>()(
       updateInstallationIndex: (key, indexKey, points) =>
         set((s) => {
           const indicator = s.installationConfig.indicators[key]
-          const indices = indicator.indices.map((i) => (i.key === indexKey ? { ...i, points } : i))
+          // Índice travado por regra (locked) não muda pela tela.
+          const indices = indicator.indices.map((i) => (i.key === indexKey && !i.locked ? { ...i, points } : i))
           return { installationConfig: { indicators: { ...s.installationConfig.indicators, [key]: { ...indicator, indices } } } }
         }),
       syncInstallationLists: (lists) =>
@@ -356,6 +366,20 @@ export const useAppStore = create<AppState>()(
         }),
       resetRelationshipConfig: () => set({ relationshipConfig: cloneDefaultRelationshipConfig() }),
 
+      // ─── Support ───
+      supportConfig: cloneDefaultSupportConfig(),
+      updateSupportIndicator: (key, patch) =>
+        set((s) => ({
+          supportConfig: { indicators: { ...s.supportConfig.indicators, [key]: { ...s.supportConfig.indicators[key], ...patch } } },
+        })),
+      updateSupportIndex: (key, indexKey, points) =>
+        set((s) => {
+          const indicator = s.supportConfig.indicators[key]
+          const indices = indicator.indices.map((i) => (i.key === indexKey ? { ...i, points } : i))
+          return { supportConfig: { indicators: { ...s.supportConfig.indicators, [key]: { ...indicator, indices } } } }
+        }),
+      resetSupportConfig: () => set({ supportConfig: cloneDefaultSupportConfig() }),
+
       // ─── Network ───
       networkConfig: cloneDefaultNetworkConfig(),
       updateNetworkIndicator: (key, patch) =>
@@ -395,7 +419,7 @@ export const useAppStore = create<AppState>()(
       version: 2,
       // Persiste apenas o que faz sentido manter entre sessões.
       // (futuro: substituir por sincronização com MariaDB)
-      partialize: (s) => ({ healthThresholds: s.healthThresholds, financialConfig: s.financialConfig, commercialConfig: s.commercialConfig, connectionConfig: s.connectionConfig, fieldConfig: s.fieldConfig, installationConfig: s.installationConfig, relationshipConfig: s.relationshipConfig, networkConfig: s.networkConfig }),
+      partialize: (s) => ({ healthThresholds: s.healthThresholds, financialConfig: s.financialConfig, commercialConfig: s.commercialConfig, connectionConfig: s.connectionConfig, fieldConfig: s.fieldConfig, installationConfig: s.installationConfig, relationshipConfig: s.relationshipConfig, networkConfig: s.networkConfig, supportConfig: s.supportConfig }),
       // Mescla o estado salvo sobre os defaults atuais — garante que indicadores
       // NOVOS (adicionados após o último save) existam, preservando as notas salvas.
       merge: (persisted, current) => {
@@ -413,6 +437,7 @@ export const useAppStore = create<AppState>()(
           installationConfig: mergeConfig(current.installationConfig, p.installationConfig),
           relationshipConfig: mergeConfig(current.relationshipConfig, p.relationshipConfig),
           networkConfig: mergeConfig(current.networkConfig, p.networkConfig),
+          supportConfig: mergeConfig(current.supportConfig, p.supportConfig),
         }
       },
       // Após reidratar do localStorage, propaga os limiares salvos para health.ts.

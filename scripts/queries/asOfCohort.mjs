@@ -39,6 +39,9 @@ import { baseRow, hydrateSignals } from './cohort.mjs'
 //
 // `to` é sempre a data de corte, nunca "hoje" — é isso que impede vazamento de
 // dado criado depois do desfecho.
+// RG-01 (26/12/2026): as consultas de sinal passaram a usar a janela móvel de
+// por contrato (12 meses fechados + o mês em andamento, até o corte), a mesma
+// da carga. O `from` abaixo ainda é passado ($2), mas não recorta mais nada.
 export const SIGNAL_WINDOW_DAYS = 180
 
 function inicioDaJanela(asOf, dias) {

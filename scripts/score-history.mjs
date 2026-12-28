@@ -32,6 +32,7 @@ import { gunzipSync, gzipSync } from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve, join } from 'node:path'
 import { scoreAllClients } from '../server/engines.mjs'
+import { getOfficialConfig } from '../server/officialConfig.mjs'
 import { linkKeysOf } from '../src/features/connection-engine/connectionEngine.ts'
 import { DEFAULT_FINANCIAL_CONFIG } from '../src/features/financial-engine/financialConfig.ts'
 import { DEFAULT_COMMERCIAL_CONFIG } from '../src/features/commercial-engine/commercialConfig.ts'
@@ -40,6 +41,7 @@ import { DEFAULT_NETWORK_CONFIG } from '../src/features/network-engine/networkCo
 import { DEFAULT_FIELD_CONFIG } from '../src/features/field-engine/fieldConfig.ts'
 import { DEFAULT_INSTALLATION_CONFIG } from '../src/features/installation-engine/installationConfig.ts'
 import { DEFAULT_RELATIONSHIP_CONFIG } from '../src/features/relationship-engine/relationshipConfig.ts'
+import { DEFAULT_SUPPORT_CONFIG } from '../src/features/support-engine/supportConfig.ts'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const FORCE = process.argv.includes('--force')
@@ -55,6 +57,7 @@ const OFFICIAL_CONFIGS = {
   field: DEFAULT_FIELD_CONFIG,
   installation: DEFAULT_INSTALLATION_CONFIG,
   relationship: DEFAULT_RELATIONSHIP_CONFIG,
+  support: DEFAULT_SUPPORT_CONFIG,
 }
 
 const SNAP = process.argv.find((a, i) => i >= 2 && !a.startsWith('--'))
@@ -105,8 +108,8 @@ const active = snap.clients || []
 const cancelled = snap.cancelledClients || []
 const monthly = snap.monthly || []
 
-const scoredActive = scoreAllClients(active, { configs: OFFICIAL_CONFIGS, monthly })
-const scoredCancelled = scoreAllClients(cancelled, { configs: OFFICIAL_CONFIGS, monthly })
+const scoredActive = scoreAllClients(active, { configs: OFFICIAL_CONFIGS, weights: getOfficialConfig()?.moduleWeights, monthly })
+const scoredCancelled = scoreAllClients(cancelled, { configs: OFFICIAL_CONFIGS, weights: getOfficialConfig()?.moduleWeights, monthly })
 
 // ── Valores de FOTO congelados junto com o score ──
 // O score responde "quanto o cliente valia naquele dia"; estes campos respondem
@@ -155,7 +158,7 @@ const hasLink = (c) => !!c && Object.values(linkKeysOf(c)).some(Boolean)
 
 // Registro compacto: id, contrato, overall(o), classe(cls), cancelado(x),
 // scores por engine(e), tinha leitura de enlace(lk) e valores congelados(v).
-const ENGINE_ORDER = ['financial', 'commercial', 'connection', 'network', 'field', 'installation', 'relationship']
+const ENGINE_ORDER = ['financial', 'commercial', 'connection', 'network', 'field', 'installation', 'relationship', 'support']
 const pack = (s, x) => {
   const c = byId.get(s.clientId)
   const v = linkValues(c)

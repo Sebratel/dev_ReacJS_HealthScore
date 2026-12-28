@@ -78,7 +78,7 @@ export function WorstHealthModal({ open, onClose, cities }: { open: boolean; onC
     setState({ status: 'loading' })
     const configs = {
       financial: s.financialConfig, commercial: s.commercialConfig, connection: s.connectionConfig,
-      network: s.networkConfig, field: s.fieldConfig, installation: s.installationConfig, relationship: s.relationshipConfig,
+      network: s.networkConfig, field: s.fieldConfig, installation: s.installationConfig, relationship: s.relationshipConfig, support: s.supportConfig,
     }
     fetchDashboard({ configs, thresholds: s.healthThresholds, topN: qty, city: city || undefined, classification: classification === 'all' ? undefined : classification, ...seg })
       .then((d) => { if (alive) setState({ status: 'ready', rows: d.ranking.top }) })

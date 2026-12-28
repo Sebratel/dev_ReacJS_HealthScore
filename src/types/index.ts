@@ -458,6 +458,9 @@ export interface EngineIndicatorBreakdown {
 // Cliente real (linha do realClients.json gerado pelo ETL)
 export interface RealClient {
   clientId: string
+  // Titular (people.id). clientId é o nº do contrato; personId conta titulares
+  // distintos (ex.: amostra mínima de Cidade/Bairro, D6-3).
+  personId?: string
   name: string
   clientGender: string
   clientBirth: string | null
@@ -473,6 +476,11 @@ export interface RealClient {
   // Visitas improdutivas por código de motivo (M6 / Instalação): { 'MAN.004': 2 }.
   // Peso de cada código em src/utils/improdutive.ts.
   improdCodes?: Record<string, number>
+  // Meses distintos com preventivo executado na janela (Manutenção, a favor).
+  preventiveMonths?: number
+  // Protocolos com mais reagendamentos do que improdutivas (Manutenção e Instalação).
+  reagProtocols?: number
+  installReagProtocols?: number
   installImprodCodes?: Record<string, number>
   // Agendamento a pedido do cliente (M7): só existe para contrato com protocolo a pedido.
   clientReq?: { ok: number; falha: number; neutro: number; atrasosPerdoados: number; avgSlaRestante: number | null }
@@ -509,6 +517,13 @@ export interface RealClient {
   // Conexão — quedas de PPPoE: mudanças de status da ONU por status (AutoISP).
   // Opcional para compatibilidade com snapshots antigos (sem o sinal).
   onuStatusCounts?: Record<string, number>
+  // Dias com cada status negativo (power_fail, loss_signal, critical, warning)
+  // na janela de 90 dias: ativo = até a carga; cancelado = antes do cancelamento.
+  // Ausente = AutoISP sem o contrato ou janela não coberta (não pontua).
+  onuDays90?: Record<string, number>
+  // Quantidade de conexões (autenticações) do contrato no Voalle. Mais de uma:
+  // a Conexão não pontua (marcação no detalhamento).
+  netConnections?: number
   // Conexão — qualidade do enlace na carga (AutoISP). Todos opcionais: um
   // snapshot gerado antes desta versão, ou com o AutoISP fora do ar, simplesmente
   // não traz os campos e os indicadores ficam sem pontuar.
@@ -516,15 +531,22 @@ export interface RealClient {
   // O ETL entrega a FAIXA pronta (a chave), não o número cru: a mesma régua
   // precisa valer para o score e para as sugestões, e recalcular a faixa em
   // dois lugares é como elas passam a discordar.
-  finWorstLateKey?: string | null    // pior faixa de atraso entre as faturas pagas
+  // Janela (FIN-01, 26/12/2026): 12 meses fechados antes do mês da carga (no
+  // cancelado, do mês do cancelamento); fatura pelo vencimento.
+  finWorstLateKey?: string | null    // pior faixa de atraso (faturas pagas OU em aberto)
   finWorstLateDays?: number | null   // dias de atraso da pior fatura (para a tela)
-  finOnTimeKey?: string | null       // 'antes' | 'no_dia' — comportamento predominante
+  finOpenLateDays?: number | null    // maior atraso entre as faturas ainda em aberto
+  finInvoices?: number               // faturas com vencimento na janela
+  finOnTimeKey?: string | null       // 'ed_antes' | 'ed_no_dia' — só sem nenhum atraso
   finPaidBefore?: number             // faturas pagas ANTES do vencimento
   finPaidOnDay?: number              // faturas pagas NO DIA do vencimento
-  finTrustKey?: string | null        // faixa de recorrência do desbloqueio por confiança
-  finRenegKey?: string | null        // faixa de recorrência da renegociação
+  finTrustKey?: string | null        // faixa do desbloqueio por confiança
+  finRenegKey?: string | null        // faixa da renegociação
   finTrustMeses?: number             // meses distintos com desbloqueio
   finRenegMeses?: number             // meses distintos com renegociação
+  finTrustSeq?: number               // maior sequência de meses seguidos com desbloqueio
+  finRenegSeq?: number               // maior sequência de meses seguidos com renegociação
+  finTrustFalhas?: number            // desbloqueios anulados (bloqueio de conta já paga, P-1)
   connRxPower?: number | null        // potência óptica recebida (dBm, negativa)
   connOnuStatus?: string             // status corrente da ONU (OK, warning, …)
   connLanMbps?: number | null        // maior velocidade negociada na LAN (Mbps)
@@ -570,6 +592,8 @@ export interface RealClient {
   relCancelThreats: number
   relTypes: string[]
   relAttendants: string[]
+  /** Suporte Engine: todo acionamento remoto (Suporte + COR) dos últimos 12 meses. */
+  support?: SupportSignals
   // Network Engine — infraestrutura + massivas (cross-DB)
   netSite: string
   netConcentrator: string
@@ -579,6 +603,12 @@ export interface RealClient {
   netSlot: string
   netPon: string
   netMassiveCount: number
+  /** Massivas por mês nos 12 meses até a carga (ativo) ou o cancelamento; [0] = mês de referência. */
+  netMassiveMonths?: number[]
+  /** Mês de referência da janela das massivas ('AAAA-MM'). */
+  netMassiveRefYm?: string
+  /** Janela com histórico suficiente para entrar no lift (cancelados; ativos sempre true). */
+  netMassiveCovered?: boolean
   netAvgOfflineMin: number
   netAvgOverageMin: number
 }
@@ -658,6 +688,8 @@ export interface FinancialIndicatorIndex {
   key: string           // chave técnica (ex.: 'pix')
   label: string         // rótulo exibido (ex.: 'PIX')
   points: number        // pontuação manual atribuída a este índice
+  /** Peso travado por regra (motivo exibido na tela): não é editável e a config salva não muda o ponto. */
+  locked?: string
 }
 
 export interface FinancialIndicatorConfig {
@@ -667,6 +699,7 @@ export interface FinancialIndicatorConfig {
   mode: FinancialIndicatorMode
   points: number                          // pontuação manual (indicadores sem índice)
   indices?: FinancialIndicatorIndex[]     // índices (indicadores como Forma de Pagamento)
+  dynamic?: boolean                       // false = faixas fixas do código (o merge descarta faixa antiga do salvo)
   query: string                           // query SQL fornecida para o indicador
 }
 
@@ -718,6 +751,8 @@ export interface ConnectionEngineScore {
   monthlyValue: number
   equipment: string[]
   onuStatusCounts: Record<string, number>
+  onuDays90: Record<string, number> | null
+  netConnections: number | null
   onuDrops: number         // power_fail + loss_signal (quedas de PPPoE)
   // Qualidade do enlace na carga (AutoISP) — repassados para a tabela/detalhe.
   rxPower: number | null
@@ -878,6 +913,8 @@ export type FieldIndicatorKey =
   | 'scheduleCount'   // Agendamentos (visitas) — informativo desde o M6
   | 'improdutive'     // Improdutivas por código (empresa −, cliente +) — M6
   | 'clientRequest'   // Agendamento a pedido do cliente (M7)
+  | 'preventive'      // Preventivo executado (+ por mês, PMO 26/12/2026)
+  | 'reschedule'      // Reagendamentos sem improdutiva (−1 por protocolo, PMO 26/12/2026)
   | 'slaOverdue'      // SLAs atrasados (faixas)
   | 'avgSla'          // Média de SLA em dias (faixas)
   | 'technician'      // Técnicos — dinâmico
@@ -967,6 +1004,10 @@ export interface InstallJourney {
   /** Instalação: da ação de agendar à 1ª alocação do patrimônio, em horas corridas. */
   installHours: number | null
   installNote: string | null
+  /** 1º agendamento = 1ª reserva da agenda, "YYYY-MM-DD|turno" (1 manhã, 2 tarde). */
+  firstSlot?: string | null
+  /** Antecipado (PMO, 27/12/2026): alocação em dia ou turno anterior ao 1º agendamento. */
+  early?: boolean
 }
 
 // Indicadores configuráveis na engine de instalação
@@ -977,6 +1018,7 @@ export type InstallationIndicatorKey =
   | 'bkoTime'          // M8: Cadastro → agendamento (BKO, horas úteis, meta 12 h)
   | 'deliveryTime'     // M8/M12: Agendamento → alocação (horas corridas, média fixa)
   | 'slaOverdue'       // SLAs atrasados (faixas) — M12: prazo até a alocação
+  | 'reschedule'       // Reagendamentos sem improdutiva (−1 por protocolo, PMO 26/12/2026)
   | 'technician'       // Técnicos — dinâmico
 
 export interface InstallationIndicatorConfig {
@@ -1142,6 +1184,86 @@ export interface CompetitorData {
   priceComparison: { speed: string; ourPrice: number; avgCompetitorPrice: number; minCompetitorPrice: number }[]
   entryTimeline: { month: string; newEntries: number; cumulative: number }[]
   insights: CompetitorInsight[]
+}
+
+// ─── Support Engine (acionamentos remotos) ─────────────────────
+export interface SupportProtocol {
+  number: string
+  date: string
+  team: 'support' | 'cor'
+  type: string
+  reason: string
+  isa: boolean
+  open: boolean
+  failure: boolean
+}
+
+export interface SupportSignals {
+  contacts: number
+  contactsCor: number
+  contactsIsa: number
+  contactsOpen: number
+  failures: number
+  /** Até 30, mais recentes antes. */
+  protocols: SupportProtocol[]
+}
+
+export type SupportIndicatorKey = 'protocolCount'
+
+export interface SupportIndicatorConfig {
+  key: SupportIndicatorKey
+  label: string
+  description: string
+  mode: FinancialIndicatorMode
+  indices: FinancialIndicatorIndex[]
+  dynamic: boolean
+  query: string
+}
+
+export interface SupportEngineConfig {
+  indicators: Record<SupportIndicatorKey, SupportIndicatorConfig>
+}
+
+export interface SupportEngineScore {
+  customerId: string
+  customerName: string
+  contractNumber: string
+  city: string
+  plan: string
+  monthlyValue: number
+  protocolCount: number
+  corCount: number
+  supportCount: number
+  isaCount: number
+  openCount: number
+  failureCount: number
+  monthlyRate: number
+  protocols: SupportProtocol[]
+  healthScore: number
+  churnRisk: number
+  revenueRisk: number
+  classification: HealthClassification
+  factors: RelationshipScoreFactor[]
+  positiveFactors: RelationshipScoreFactor[]
+  negativeFactors: RelationshipScoreFactor[]
+  indicators: EngineIndicatorBreakdown[]
+}
+
+export interface SupportEngineData {
+  scores: SupportEngineScore[]
+  avgHealthScore: number
+  avgChurnRisk: number
+  totalRevenueRisk: number
+  criticalCount: number
+  highRiskCount: number
+  withProtocols: number
+  penalized: number
+  totalProtocols: number
+  totalCor: number
+  totalIsa: number
+  totalOpen: number
+  cityBreakdown: { city: string; avgScore: number; avgRisk: number; count: number }[]
+  typeBreakdown: { type: string; count: number }[]
 }
 
 // ─── Relationship Engine (100% real + config) ──────────────────

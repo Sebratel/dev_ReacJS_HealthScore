@@ -17,14 +17,16 @@ import type { RealClient } from '@/types'
 import {
   CONTRACT_AGE_RANGES, PERSON_AGE_RANGES, SELLER_TENURE_RANGES,
   contractAgeBucket, personAgeBucket, sellerTenureBucket, genderLabel, hoodKey, contractTypeKey,
-  DEFAULT_COMMERCIAL_CONFIG, SALE_CHANNELS, PERSON_TYPES,
+  DEFAULT_COMMERCIAL_CONFIG, SALE_CHANNELS, PERSON_TYPES, MIN_AREA_CLIENTS, titularOf,
 } from '@/features/commercial-engine/commercialConfig'
 import { formatCurrency } from '@/utils/cn'
+import { DEFAULT_FINANCIAL_CONFIG, LATE_RANGES } from '@/features/financial-engine/financialConfig'
 import {
-  bucketByMax, MASSIVE_RANGES, OFFLINE_RANGES, OVERAGE_RANGES,
+  bucketByMax, MASSIVE_EVENT_RULES, massiveEventKey, OFFLINE_RANGES, OVERAGE_RANGES,
 } from '@/features/network-engine/networkConfig'
 import {
   DEFAULT_CONNECTION_CONFIG, ONU_INDICATOR_KEYS, ONU_STATUS_OF, LINK_INDICATOR_KEYS,
+  ONU_DAY_INDICATOR_KEYS, ONU_DAY_RANGES, onuDayKeyOf,
 } from '@/features/connection-engine/connectionConfig'
 // A classificacao em faixas vem da PROPRIA engine de Conexao. Duplicar os
 // cortes aqui faria a sugestao e a pontuacao discordarem em silencio assim que
@@ -33,14 +35,15 @@ import { linkKeysOf } from '@/features/connection-engine/connectionEngine'
 import {
   PROTOCOL_RANGES as FIELD_PROTOCOL_RANGES,
   SLA_OVERDUE_RANGES as FIELD_SLA_OVERDUE_RANGES, AVG_SLA_RANGES as FIELD_AVG_SLA_RANGES,
+  PREVENT_INDICES, avgSlaHours, RESCHEDULE_INDICES,
 } from '@/features/field-engine/fieldConfig'
 import { clientProtocolRate } from '@/features/field-engine/exposure'
 import { improdIndices } from '@/utils/improdutive'
 import { effectiveSlaLate, effectiveAvgSla, CLIENT_REQ_INDICES } from '@/features/field-engine/clientRequest'
 import {
   SCHEDULE_RANGES as INSTALL_SCHEDULE_RANGES,
-  SLA_OVERDUE_RANGES as INSTALL_SLA_OVERDUE_RANGES,
   SALE_TO_REGISTER_RANGES, BKO_TIME_RANGES, DELIVERY_TIME_RANGES,
+  slaBucketKey as installSlaKey, slaOverdueIndices as installSlaIndices,
 } from '@/features/installation-engine/installationConfig'
 import {
   PROTOCOL_RANGES as REL_PROTOCOL_RANGES, RECURRENCE_RANGES, CANCEL_RANGES,
@@ -137,6 +140,10 @@ interface Descriptor {
   // Depende do sinal de ONU (AutoISP): só entra quando AMBOS os coortes têm
   // algum evento — evita lift espúrio enquanto o ETL não materializa o dado.
   requiresOnu?: boolean
+  // Mínimo de clientes ativos distintos (titulares) no índice para sugerir
+  // nota. Cidade e Bairro: MIN_AREA_CLIENTS (D6-3, 25/12/2026) — abaixo disso
+  // o índice não é avaliado, nem na nota nem aqui.
+  minActiveClients?: number
   relevant: (c: RealClient) => boolean
   classify: (c: RealClient) => string[]
   indicesOf: (lists: DynamicLists) => { key: string; label: string }[]
@@ -151,38 +158,41 @@ const bk = (v: number, rs: any[]) => bucketByMax(v, rs).key
 
 // ─── Registro completo dos indicadores (espelha as 7 engines) ──
 export const DESCRIPTORS: Descriptor[] = [
-  // ── Financeiro ──
+  // ── Financeiro ── (FIN-01, 26/12/2026: faixas da janela de 12 meses até a carga;
+  // no cancelado, os 12 meses antes do mês do cancelamento — mesma régua)
   {
     engineKey: 'financial', engineLabel: 'Financeiro', indicatorKey: 'overdueBills',
     indicatorLabel: 'Faturas Atrasadas',
-    description: 'Faturas pagas em atraso ou em aberto vencidas.',
-    presence: true, multi: false, relevant: ALL,
-    classify: (c) => (c.lateInvoices + c.overdueInvoices > 0 ? ['present'] : []),
-    indicesOf: () => PRESENCE_INDEX,
+    description: 'Pior atraso em 12 meses até a carga (fatura paga ou em aberto).',
+    presence: false, multi: false,
+    relevant: (c) => (c.finInvoices ?? 0) > 0,
+    classify: (c) => (c.finWorstLateKey ? [c.finWorstLateKey] : []),
+    indicesOf: () => rangeIndices(LATE_RANGES),
   },
   {
     engineKey: 'financial', engineLabel: 'Financeiro', indicatorKey: 'trustReleases',
     indicatorLabel: 'Liberações por Confiança',
-    description: 'Desbloqueio financeiro por confiança no contrato.',
-    presence: true, multi: false, relevant: ALL,
-    classify: (c) => (c.trustReleases > 0 ? ['present'] : []),
-    indicesOf: () => PRESENCE_INDEX,
+    description: 'Desbloqueio por confiança em 12 meses fechados, uma vez por fatura.',
+    presence: false, multi: false, relevant: (c) => !!c.finTrustKey,
+    classify: (c) => (c.finTrustKey ? [c.finTrustKey] : []),
+    indicesOf: () => DEFAULT_FINANCIAL_CONFIG.indicators.trustReleases.indices!.map((i) => ({ key: i.key, label: i.label })),
   },
   {
     engineKey: 'financial', engineLabel: 'Financeiro', indicatorKey: 'renegotiations',
     indicatorLabel: 'Renegociações',
-    description: 'Contrato possui títulos renegociados.',
-    presence: true, multi: false, relevant: ALL,
-    classify: (c) => (c.renegotiations > 0 ? ['present'] : []),
-    indicesOf: () => PRESENCE_INDEX,
+    description: 'Faturas renegociadas em 12 meses fechados.',
+    presence: false, multi: false, relevant: (c) => !!c.finRenegKey,
+    classify: (c) => (c.finRenegKey ? [c.finRenegKey] : []),
+    indicesOf: () => DEFAULT_FINANCIAL_CONFIG.indicators.renegotiations.indices!.map((i) => ({ key: i.key, label: i.label })),
   },
   {
     engineKey: 'financial', engineLabel: 'Financeiro', indicatorKey: 'onTimePayments',
-    indicatorLabel: 'Faturas pagas no prazo',
-    description: 'Contrato possui faturas pagas até o vencimento.',
-    presence: true, multi: false, relevant: ALL,
-    classify: (c) => (c.onTimeInvoices > 0 ? ['present'] : []),
-    indicesOf: () => PRESENCE_INDEX,
+    indicatorLabel: 'Faturas em dia',
+    description: 'Sem nenhum atraso em 12 meses: paga antes ou no dia do vencimento.',
+    presence: false, multi: false,
+    relevant: (c) => (c.finInvoices ?? 0) > 0,
+    classify: (c) => (c.finOnTimeKey ? [c.finOnTimeKey] : []),
+    indicesOf: () => DEFAULT_FINANCIAL_CONFIG.indicators.onTimePayments.indices!.map((i) => ({ key: i.key, label: i.label })),
   },
   {
     engineKey: 'financial', engineLabel: 'Financeiro', indicatorKey: 'paymentMethod',
@@ -215,21 +225,21 @@ export const DESCRIPTORS: Descriptor[] = [
   },
   {
     engineKey: 'commercial', engineLabel: 'Comercial', indicatorKey: 'contractAge',
-    indicatorLabel: 'Tempo de Contrato', description: 'Faixa de tempo desde a criação do contrato.',
+    indicatorLabel: 'Tempo de Contrato', description: 'Mês de vida do contrato (meses completos desde a criação), até 36 meses ou mais.',
     presence: false, multi: false, relevant: (c) => monthsSince(c.contractDate) >= 0,
     classify: (c) => [contractAgeBucket(monthsSince(c.contractDate)).key],
     indicesOf: () => rangeIndices(CONTRACT_AGE_RANGES),
   },
   {
     engineKey: 'commercial', engineLabel: 'Comercial', indicatorKey: 'city',
-    indicatorLabel: 'Cidade', description: 'Cidade do cliente.',
-    presence: false, multi: false, relevant: (c) => !!c.city,
+    indicatorLabel: 'Cidade', description: `Cidade do contrato. Só com ${MIN_AREA_CLIENTS} clientes ativos ou mais (D6-3).`,
+    presence: false, multi: false, minActiveClients: MIN_AREA_CLIENTS, relevant: (c) => !!c.city,
     classify: (c) => (c.city ? [c.city] : []), indicesOf: (l) => l.cities,
   },
   {
     engineKey: 'commercial', engineLabel: 'Comercial', indicatorKey: 'neighborhood',
-    indicatorLabel: 'Bairro', description: 'Bairro do cliente.',
-    presence: false, multi: false, relevant: (c) => !!c.neighborhood,
+    indicatorLabel: 'Bairro', description: `Bairro do contrato, por cidade. Só com ${MIN_AREA_CLIENTS} clientes ativos ou mais (D6-3).`,
+    presence: false, multi: false, minActiveClients: MIN_AREA_CLIENTS, relevant: (c) => !!c.neighborhood,
     classify: (c) => (c.neighborhood ? [hoodKey(c.city, c.neighborhood)] : []), indicesOf: (l) => l.neighborhoods,
   },
   {
@@ -316,9 +326,26 @@ export const DESCRIPTORS: Descriptor[] = [
     }
   }),
 
-  // Quedas de PPPoE — presença por status da ONU (AutoISP). Denominador =
+  // Quedas de PPPoE — os quatro status negativos por faixa de dias com evento
+  // em 90 dias (c.onuDays90; no cancelado, os 90 dias antes do cancelamento).
+  // Só entra quem tem a janela coberta pelo AutoISP — senão o lift mediria a
+  // cobertura do banco, não as quedas.
+  ...ONU_DAY_INDICATOR_KEYS.map((key): Descriptor => {
+    const def = DEFAULT_CONNECTION_CONFIG.indicators[key]
+    const status = ONU_STATUS_OF[key]
+    return {
+      engineKey: 'connection', engineLabel: 'Conexão', indicatorKey: key,
+      indicatorLabel: def.label, description: def.description,
+      presence: false, multi: false, requiresOnu: true,
+      relevant: (c) => !!c.onuDays90,
+      classify: (c) => (c.onuDays90 ? [onuDayKeyOf(c.onuDays90[status] ?? 0)] : []),
+      indicesOf: () => ONU_DAY_RANGES.map((r) => ({ key: r.key, label: r.label })),
+    }
+  }),
+
+  // OK e Retorno de conexão — presença no período (0 ponto). Denominador =
   // clientes com algum evento de ONU materializado (base monitorada).
-  ...ONU_INDICATOR_KEYS.map((key): Descriptor => {
+  ...ONU_INDICATOR_KEYS.filter((k) => !ONU_DAY_INDICATOR_KEYS.includes(k)).map((key): Descriptor => {
     const def = DEFAULT_CONNECTION_CONFIG.indicators[key]
     const status = ONU_STATUS_OF[key]
     return {
@@ -334,20 +361,24 @@ export const DESCRIPTORS: Descriptor[] = [
   // ── Rede ──
   {
     engineKey: 'network', engineLabel: 'Rede', indicatorKey: 'massiveCount',
-    indicatorLabel: 'Qtd. de Massivas', description: 'Quantidade de massivas no splitter do contrato.',
-    presence: false, multi: false, relevant: (c) => c.netMassiveCount > 0,
-    classify: (c) => [bk(c.netMassiveCount, MASSIVE_RANGES)], indicesOf: () => rangeIndices(MASSIVE_RANGES),
+    indicatorLabel: 'Eventos de Massiva',
+    description: 'Massivas no splitter nos 12 meses até a carga (ativo) ou até o cancelamento; linha da tabela de eventos (eventual × recorrente) em que o contrato cai.',
+    // Entra quem tem splitter identificado, inclusive sem massiva ("Nenhuma"),
+    // para comparar quem teve massiva com quem não teve. Cancelado só com a
+    // janela coberta pelo histórico (netMassiveCovered, ver networkJoin.mjs).
+    presence: false, multi: false, relevant: (c) => (!!c.netSplitterCode || c.netMassiveCount > 0) && c.netMassiveCovered !== false,
+    classify: (c) => [massiveEventKey(c.netMassiveMonths)], indicesOf: () => rangeIndices(MASSIVE_EVENT_RULES),
   },
   {
     engineKey: 'network', engineLabel: 'Rede', indicatorKey: 'avgOffline',
-    indicatorLabel: 'SLA Médio (offline)', description: 'Tempo médio fora do ar das massivas.',
-    presence: false, multi: false, relevant: (c) => c.netMassiveCount > 0,
+    indicatorLabel: 'SLA Médio (offline)', description: 'Tempo médio fora do ar das massivas dos 12 meses.',
+    presence: false, multi: false, relevant: (c) => c.netMassiveCount > 0 && c.netMassiveCovered !== false,
     classify: (c) => [bk(c.netAvgOfflineMin, OFFLINE_RANGES)], indicesOf: () => rangeIndices(OFFLINE_RANGES),
   },
   {
     engineKey: 'network', engineLabel: 'Rede', indicatorKey: 'slaOverage',
-    indicatorLabel: 'Atraso de SLA', description: 'Atraso médio da massiva além do previsto.',
-    presence: false, multi: false, relevant: (c) => c.netMassiveCount > 0,
+    indicatorLabel: 'Atraso de SLA', description: 'Atraso médio das massivas dos 12 meses além do previsto.',
+    presence: false, multi: false, relevant: (c) => c.netMassiveCount > 0 && c.netMassiveCovered !== false,
     classify: (c) => [bk(c.netAvgOverageMin, OVERAGE_RANGES)], indicesOf: () => rangeIndices(OVERAGE_RANGES),
   },
   // Infraestrutura (categóricos dinâmicos) — relevante quando há infra do cliente.
@@ -415,6 +446,18 @@ export const DESCRIPTORS: Descriptor[] = [
     indicesOf: () => CLIENT_REQ_INDICES.map((i) => ({ ...i })),
   },
   {
+    engineKey: 'field', engineLabel: 'Manutenção', indicatorKey: 'reschedule',
+    indicatorLabel: 'Reagendamentos sem improdutiva', description: 'Protocolo com mais reagendamentos do que improdutivas.',
+    presence: false, multi: false, relevant: (c) => c.protocolCount > 0,
+    classify: (c) => ((c.reagProtocols ?? 0) > 0 ? ['protocolo'] : []), indicesOf: () => RESCHEDULE_INDICES.map((i) => ({ ...i })),
+  },
+  {
+    engineKey: 'field', engineLabel: 'Manutenção', indicatorKey: 'preventive',
+    indicatorLabel: 'Preventivos', description: 'Teve preventivo executado na janela (a favor; pontos por mês).',
+    presence: false, multi: false, relevant: (c) => c.protocolCount > 0 || (c.preventiveMonths ?? 0) > 0,
+    classify: (c) => ((c.preventiveMonths ?? 0) > 0 ? ['mes'] : []), indicesOf: () => PREVENT_INDICES.map((i) => ({ ...i })),
+  },
+  {
     engineKey: 'field', engineLabel: 'Manutenção', indicatorKey: 'slaOverdue',
     indicatorLabel: 'SLAs Atrasados', description: 'Protocolos fora do prazo.',
     presence: false, multi: false, relevant: (c) => c.protocolCount > 0,
@@ -422,9 +465,9 @@ export const DESCRIPTORS: Descriptor[] = [
   },
   {
     engineKey: 'field', engineLabel: 'Manutenção', indicatorKey: 'avgSla',
-    indicatorLabel: 'Média de SLA', description: 'Tempo médio de conclusão (dias).',
+    indicatorLabel: 'Média de SLA', description: 'Tempo médio de conclusão (horas), sem os protocolos a pedido do cliente.',
     presence: false, multi: false, relevant: (c) => c.protocolCount > 0,
-    classify: (c) => { const a = effectiveAvgSla(c); return a === null ? [] : [bk(a, FIELD_AVG_SLA_RANGES)] }, indicesOf: () => rangeIndices(FIELD_AVG_SLA_RANGES),
+    classify: (c) => { const a = effectiveAvgSla(c); return a === null ? [] : [bk(avgSlaHours(a), FIELD_AVG_SLA_RANGES)] }, indicesOf: () => rangeIndices(FIELD_AVG_SLA_RANGES),
   },
   {
     engineKey: 'field', engineLabel: 'Manutenção', indicatorKey: 'technician',
@@ -434,6 +477,12 @@ export const DESCRIPTORS: Descriptor[] = [
   },
 
   // ── Instalação ──
+  {
+    engineKey: 'installation', engineLabel: 'Instalação', indicatorKey: 'reschedule',
+    indicatorLabel: 'Reagendamentos sem improdutiva', description: 'Protocolo de instalação com mais reagendamentos do que improdutivas.',
+    presence: false, multi: false, relevant: (c) => c.installProtocols > 0,
+    classify: (c) => ((c.installReagProtocols ?? 0) > 0 ? ['protocolo'] : []), indicesOf: () => RESCHEDULE_INDICES.map((i) => ({ ...i })),
+  },
   {
     engineKey: 'installation', engineLabel: 'Instalação', indicatorKey: 'improdutive',
     indicatorLabel: 'Improdutivas', description: 'Visita improdutiva da instalação por código de motivo (empresa −, cliente +).',
@@ -467,7 +516,7 @@ export const DESCRIPTORS: Descriptor[] = [
     engineKey: 'installation', engineLabel: 'Instalação', indicatorKey: 'slaOverdue',
     indicatorLabel: 'SLAs Atrasados', description: 'Protocolos de instalação fora do prazo.',
     presence: false, multi: false, relevant: (c) => c.installProtocols > 0,
-    classify: (c) => [bk(c.installSlaLateCount, INSTALL_SLA_OVERDUE_RANGES)], indicesOf: () => rangeIndices(INSTALL_SLA_OVERDUE_RANGES),
+    classify: (c) => [installSlaKey(c.installSlaLateCount, c.installJourney?.early)], indicesOf: () => rangeIndices(installSlaIndices()),
   },
   {
     engineKey: 'installation', engineLabel: 'Instalação', indicatorKey: 'technician',
@@ -595,6 +644,19 @@ export function buildSuggestions(
     if (d.requiresOnu && !onuReady) continue
     const A = tally(active, d)
     const C = tally(cancelled, d)
+    // Titulares distintos por índice na base ativa (só quando há mínimo).
+    const clientesAtivos = new Map<string, Set<string>>()
+    if (d.minActiveClients) {
+      for (const c of active) {
+        if (!d.relevant(c)) continue
+        for (const k of d.classify(c)) {
+          if (!k) continue
+          let set = clientesAtivos.get(k)
+          if (!set) { set = new Set(); clientesAtivos.set(k, set) }
+          set.add(titularOf(c))
+        }
+      }
+    }
     const canonical = d.indicesOf(lists)
 
     const indices: IndexSuggestion[] = canonical.map((idx) => {
@@ -603,6 +665,7 @@ export function buildSuggestions(
       const aRate = A.denom ? aCount / A.denom : 0
       const cRate = C.denom ? cCount / C.denom : 0
       const enough = aCount >= MIN_ACTIVE && aRate > 0 && (cCount === 0 || cCount >= MIN_CANCELLED)
+        && (!d.minActiveClients || (clientesAtivos.get(idx.key)?.size ?? 0) >= d.minActiveClients)
       const lift = enough ? cRate / aRate : null
       const suggestedPoints = lift === null ? null : liftToPoints(lift)
       if (lift !== null) {

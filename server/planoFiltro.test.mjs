@@ -36,7 +36,7 @@ const base = {
   // aconteceu na primeira versão.
   onTimeInvoices: 12, lateInvoices: 0, overdueInvoices: 0, totalInvoices: 12,
   renegotiations: 0, trustReleases: 0, equipment: [], onuStatusCounts: {},
-  finWorstLateDays: 0, finWorstLateKey: '', finOnTimeKey: 'antes',
+  finWorstLateDays: 0, finWorstLateKey: '', finOnTimeKey: 'ed_antes',
   finRenegKey: 'nunca', finTrustKey: 'nunca',
   protocolCount: 0, scheduleCount: 0, slaLateCount: 0, avgSlaDays: 0, reasons: [], technicians: [],
   installProtocols: 0, installScheduleCount: 0, installSlaLateCount: 0, installAvgSlaDays: 0,
@@ -55,10 +55,10 @@ const c = (id, mrr, extra = {}) => ({
 // Esconder os críticos não pode derrubar `criticalCount`.
 const contratos = [
   c('C-001', 100),
-  c('C-002', 200, { finWorstLateKey: 'd45', finWorstLateDays: 45, finRenegKey: 'rc:rc2', renegotiations: 2 }),
-  c('C-003', 300, { finWorstLateKey: 'd45', finWorstLateDays: 45 }),
-  c('C-004', 400, { finWorstLateKey: 'd30', finWorstLateDays: 30, finRenegKey: 'rc:rc2', renegotiations: 2 }),
-  c('C-005', 500, { finWorstLateKey: 'd5', finWorstLateDays: 5 }),
+  c('C-002', 200, { finWorstLateKey: 'a45p', finOnTimeKey: null, finWorstLateDays: 45, finRenegKey: 'rc:m2', renegotiations: 2 }),
+  c('C-003', 300, { finWorstLateKey: 'a45p', finOnTimeKey: null, finWorstLateDays: 45 }),
+  c('C-004', 400, { finWorstLateKey: 'a30_44', finOnTimeKey: null, finWorstLateDays: 30, finRenegKey: 'rc:m2', renegotiations: 2 }),
+  c('C-005', 500, { finWorstLateKey: 'a1_5', finOnTimeKey: null, finWorstLateDays: 5 }),
   c('C-006', 600),
 ]
 

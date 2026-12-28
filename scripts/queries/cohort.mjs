@@ -18,13 +18,15 @@
 //
 // Datas entram como parâmetros ($n), nunca interpoladas (à prova de injeção).
 // ─────────────────────────────────────────────────────────────────────────
+import { applyFinancialRows } from '../fin/financialJoin.mjs'
 import { getEffectiveSql } from './index.mjs'
 import { NON_BILLED_CONTRACT_TYPES } from './registry.mjs'
-import { exposureMonths } from '../../src/features/field-engine/exposure.ts'
+import { exposureMonths, windowStartFor } from '../../src/features/field-engine/exposure.ts'
 import { computeJourneys, umovSalesSince } from '../sla/journey.mjs'
 import { saleChannelKey } from '../../src/features/commercial-engine/commercialConfig.ts'
 import { isCorpInsignia, clientSegmentOf } from '../../src/utils/segmentation.ts'
 import { loadUmovIndex, createUmovMatcher } from '../sla/umov.mjs'
+import { supportFromRow } from '../../src/features/support-engine/supportRow.ts'
 
 // ─── Helpers de mapeamento (mesmos defaults do ETL) ────────────
 const toDate = (x) => (x ? new Date(x).toISOString().slice(0, 10) : null)
@@ -68,7 +70,7 @@ export function baseRow(r) {
     renegotiations: 0, trustReleases: 0,
     equipment: [],
     onuStatusCounts: {},
-    protocolCount: 0, scheduleCount: 0, slaLateCount: 0, avgSlaDays: 0, reasons: [], technicians: [], improdCodes: {}, installImprodCodes: {},
+    protocolCount: 0, scheduleCount: 0, slaLateCount: 0, avgSlaDays: 0, reasons: [], technicians: [], improdCodes: {}, installImprodCodes: {}, preventiveMonths: 0, reagProtocols: 0, installReagProtocols: 0,
     installProtocols: 0, installScheduleCount: 0, installSlaLateCount: 0, installAvgSlaDays: 0,
     installSaleToScheduleDays: 0, installTechnicians: [],
     relProtocolCount: 0, relRecurrenceDays: 0, relAvgOverageHours: 0, relCancelThreats: 0,
@@ -129,8 +131,9 @@ export async function hydrateSignals(pool, byContract, { from, to, cancelled, wa
   if (!contractNumbers.length) return byContract
 
   const P = [contractNumbers, from, to]
-  const [inv, reneg, trust, equip, fprot, fsched, freasons, iprot, isched, rprot, rdim, fimprod, iimprod, fclientreq, ijourney, umovIndex, usales, cchannel] = await Promise.all([
+  const [inv, invDias, reneg, trust, equip, fprot, fsched, freasons, iprot, isched, rprot, rdim, fimprod, iimprod, fclientreq, ijourney, umovIndex, usales, cchannel, sup, fprevent, freag, ireag] = await Promise.all([
     safeQuery(pool, q('Q_COH_INV'), P, 'inv', warnings),
+    safeQuery(pool, q('Q_COH_INV_DIAS'), P, 'invDias', warnings),
     safeQuery(pool, q('Q_COH_RENEG'), P, 'reneg', warnings),
     safeQuery(pool, q('Q_COH_TRUST'), P, 'trust', warnings),
     safeQuery(pool, q('Q_COH_EQUIP'), [contractNumbers], 'equip', warnings),
@@ -150,21 +153,31 @@ export async function hydrateSignals(pool, byContract, { from, to, cancelled, wa
     loadUmovIndex(),
     safeQuery(pool, q('Q_UMOV_SALES'), [umovSalesSince(from)], 'umovSales', warnings),
     safeQuery(pool, q('Q_COMM_CHANNEL'), [contractNumbers], 'commChannel', warnings),
+    safeQuery(pool, q('Q_COH_SUP'), P, 'support', warnings),
+    safeQuery(pool, q('Q_COH_FIELD_PREVENT'), P, 'fieldPrevent', warnings),
+    safeQuery(pool, q('Q_COH_FIELD_REAG'), P, 'fieldReag', warnings),
+    safeQuery(pool, q('Q_COH_INST_REAG'), P, 'instReag', warnings),
   ])
 
   const get = (r) => byContract.get(String(r.contract_number))
   for (const r of inv) { const c = get(r); if (!c) continue; c.onTimeInvoices = num(r.on_time_invoices); c.lateInvoices = num(r.late_invoices); c.overdueInvoices = num(r.overdue_invoices); c.totalInvoices = num(r.total_invoices) }
-  for (const r of reneg) { const c = get(r); if (c) c.renegotiations = num(r.renegotiations) }
-  for (const r of trust) { const c = get(r); if (c) c.trustReleases = num(r.trust_releases) }
+  // Financeiro (FIN-01): janela móvel até o cancelamento (ou o corte da
+  // coorte), RG-01 — mesma função da carga dos ativos.
+  applyFinancialRows(byContract, { inv: invDias, trust, reneg })
   for (const r of equip) { const c = get(r); if (c) c.equipment = arr(r.models) }
   for (const r of fprot) { const c = get(r); if (!c) continue; c.protocolCount = num(r.protocol_count); c.slaLateCount = num(r.sla_late_count); c.avgSlaDays = num(r.avg_sla_days) }
-  // M2: exposição da janela [from, to] — termina no cancelamento, se vier antes.
+  // M2: exposição na janela móvel do contrato (RG-01): termina no cancelamento
+  // (ou no corte `to`, se vier antes) e começa 12 meses fechados antes do mês
+  // corrente, no dia 1º (o mês antigo sai quando o corrente fecha).
   for (const c of byContract.values()) {
     const ymd = (d) => (d instanceof Date ? d.toISOString() : String(d)).slice(0, 10)
-    const end = c.cancellationDate && c.cancellationDate < ymd(to) ? c.cancellationDate : ymd(to)
-    c.protocolExposureMonths = exposureMonths(c.contractDate, ymd(from), end)
+    const end = c.cancellationDate && ymd(c.cancellationDate) < ymd(to) ? ymd(c.cancellationDate) : ymd(to)
+    c.protocolExposureMonths = exposureMonths(c.contractDate, windowStartFor(end), end)
   }
   for (const r of fsched) { const c = get(r); if (!c) continue; c.scheduleCount = num(r.schedule_count); c.technicians = arr(r.technicians) }
+  for (const r of freag) { const c = get(r); if (c) c.reagProtocols = num(r.protocolos) }
+  for (const r of ireag) { const c = get(r); if (c) c.installReagProtocols = num(r.protocolos) }
+  for (const r of fprevent) { const c = get(r); if (c) c.preventiveMonths = num(r.meses) }
   for (const r of fimprod) { const c = get(r); if (c && r.codigo) c.improdCodes[r.codigo] = num(r.n) }
   for (const r of fclientreq) {
     const c = get(r); if (!c) continue
@@ -185,6 +198,7 @@ export async function hydrateSignals(pool, byContract, { from, to, cancelled, wa
   }
   for (const r of isched) { const c = get(r); if (!c) continue; c.installScheduleCount = num(r.schedule_count); c.installTechnicians = arr(r.technicians) }
   for (const r of rprot) { const c = get(r); if (!c) continue; c.relProtocolCount = num(r.protocol_count); c.relRecurrenceDays = num(r.recurrence_days); c.relAvgOverageHours = num(r.avg_overage_hours); c.relCancelThreats = num(r.cancel_threats) }
+  for (const r of sup) { const c = get(r); if (c) c.support = supportFromRow(r) }
   for (const r of rdim) { const c = get(r); if (!c) continue; c.relTypes = arr(r.protocol_types); c.relAttendants = arr(r.attendant_names) }
 
   return byContract
