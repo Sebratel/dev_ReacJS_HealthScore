@@ -1,5 +1,6 @@
 // ─────────────────────────────────────────────────────────────────────────
-// Faixas do Financeiro — a tabela da planilha "Ajustes no Health Score".
+// Faixas do Financeiro — tabela da revisão da PMO (26/12/2026, FIN-01), que
+// substituiu a da planilha "Ajustes no Health Score".
 //
 // Trava os cortes porque eles vieram de fora: se alguém mexer num `maxDias`
 // sem mexer na planilha, o score passa a dizer outra coisa que o Financeiro
@@ -38,21 +39,25 @@ describe('lateKeyOf — dias de atraso na faixa certa', () => {
     expect(lateKeyOf(-3)).toBeNull() // pagou adiantado
   })
 
-  it('cada corte da planilha cai onde deve', () => {
-    expect(lateKeyOf(1)).toBe('d5')
-    expect(lateKeyOf(5)).toBe('d5')
-    expect(lateKeyOf(6)).toBe('d8')
-    expect(lateKeyOf(8)).toBe('d8')
-    expect(lateKeyOf(9)).toBe('d15')
-    expect(lateKeyOf(15)).toBe('d15')
-    expect(lateKeyOf(16)).toBe('d20')
-    expect(lateKeyOf(20)).toBe('d20')
-    expect(lateKeyOf(21)).toBe('d30')
-    expect(lateKeyOf(30)).toBe('d30')
-    expect(lateKeyOf(31)).toBe('d45')
-    expect(lateKeyOf(45)).toBe('d45')
-    expect(lateKeyOf(46)).toBe('d45p')
-    expect(lateKeyOf(400)).toBe('d45p')
+  it('cada corte da tabela da PMO cai onde deve', () => {
+    expect(lateKeyOf(1)).toBe('a1_5')
+    expect(lateKeyOf(5)).toBe('a1_5')
+    expect(lateKeyOf(6)).toBe('a6_8')
+    expect(lateKeyOf(8)).toBe('a6_8')
+    expect(lateKeyOf(9)).toBe('a9_14')
+    expect(lateKeyOf(14)).toBe('a9_14')
+    expect(lateKeyOf(15)).toBe('a15_19')
+    expect(lateKeyOf(19)).toBe('a15_19')
+    expect(lateKeyOf(20)).toBe('a20_29')
+    expect(lateKeyOf(29)).toBe('a20_29')
+    expect(lateKeyOf(30)).toBe('a30_44')
+    expect(lateKeyOf(44)).toBe('a30_44')
+    expect(lateKeyOf(45)).toBe('a45p')
+    expect(lateKeyOf(400)).toBe('a45p')
+  })
+
+  it('pontos da tabela da PMO', () => {
+    expect(LATE_RANGES.map((r) => r.defaultPoints)).toEqual([-5, -10, -20, -25, -30, -35, -40])
   })
 
   it('as faixas não deixam buraco nem se sobrepõem', () => {
@@ -83,8 +88,8 @@ describe('pontuação por faixa', () => {
     const grave = contrato({ finWorstLateDays: 40, finWorstLateKey: lateKeyOf(40), lateInvoices: 1 })
     const leve = contrato({ finWorstLateDays: 3, finWorstLateKey: lateKeyOf(3), lateInvoices: 10 })
     expect(pontosDe(grave, 'overdueBills')).toBeLessThan(pontosDe(leve, 'overdueBills'))
-    expect(pontosDe(grave, 'overdueBills')).toBe(-50)
-    expect(pontosDe(leve, 'overdueBills')).toBe(-20)
+    expect(pontosDe(grave, 'overdueBills')).toBe(-35)
+    expect(pontosDe(leve, 'overdueBills')).toBe(-5)
   })
 
   it('sem leitura de atraso não pontua — ausência de dado não é bom pagamento', () => {
@@ -92,13 +97,11 @@ describe('pontuação por faixa', () => {
     expect(pontosDe(semDado, 'overdueBills')).toBe(0)
   })
 
-  it('pagar em dia não rende bônus — só não desconta', () => {
-    // A planilha dá +50/+40 aqui, mas a engine começa em 100: ponto positivo
-    // não premia, cancela punição. Ver a nota de escala em financialConfig.
-    const antes = contrato({ finOnTimeKey: 'antes', finPaidBefore: 10, finPaidOnDay: 1 })
-    const noDia = contrato({ finOnTimeKey: 'no_dia', finPaidBefore: 1, finPaidOnDay: 10 })
-    expect(pontosDe(antes, 'onTimePayments')).toBe(0)
-    expect(pontosDe(noDia, 'onTimePayments')).toBe(0)
+  it('faturas em dia: +10 antes do vencimento, +5 no dia (só sem atraso, decidido no ETL)', () => {
+    const antes = contrato({ finOnTimeKey: 'ed_antes', finPaidBefore: 10, finPaidOnDay: 1 })
+    const noDia = contrato({ finOnTimeKey: 'ed_no_dia', finPaidBefore: 1, finPaidOnDay: 10 })
+    expect(pontosDe(antes, 'onTimePayments')).toBe(10)
+    expect(pontosDe(noDia, 'onTimePayments')).toBe(5)
   })
 
   it('as formas de pagamento seguem a planilha nos valores negativos', () => {
@@ -109,30 +112,37 @@ describe('pontuação por faixa', () => {
   })
 
   it('REGRESSÃO: bônus não pode cancelar punição', () => {
-    // Defeito real, shipado e corrigido: um contrato com 45 dias de atraso
-    // somava +50 (nunca renegociou) +50 (nunca usou confiança) +50 (paga antes)
-    // e fechava em 100 — "excelente", empatado com um cliente impecável.
+    // O positivo só existe para quem não teve atraso (o ETL não dá a chave de
+    // "em dia" a quem atrasou). Com atraso, a nota fica abaixo da do impecável.
     const inadimplente = contrato({
-      finWorstLateDays: 45, finWorstLateKey: 'd45',
-      finOnTimeKey: 'antes', finPaidBefore: 5,
+      finWorstLateDays: 45, finWorstLateKey: 'a45p',
+      finOnTimeKey: null, finPaidBefore: 5,
       finRenegKey: 'nunca', finTrustKey: 'nunca',
     })
     const impecavel = contrato({
-      finWorstLateKey: null, finOnTimeKey: 'antes', finPaidBefore: 5,
+      finWorstLateKey: null, finOnTimeKey: 'ed_antes', finPaidBefore: 5,
       finRenegKey: 'nunca', finTrustKey: 'nunca',
     })
     const [a, b] = buildEngineScores([inadimplente, impecavel], DEFAULT_FINANCIAL_CONFIG)
     expect(a.healthScore, 'inadimplente grave não pode empatar com impecável')
       .toBeLessThan(b.healthScore)
+    expect(a.healthScore).toBe(59) // 100 − 40 (atraso) − 1 (Mensal e-mail)
     expect(a.classification).toBe('critical')
 
-    // Nenhum indicador pode valer ponto POSITIVO nesta engine.
+    // Só "Faturas em dia" tem ponto positivo.
     for (const ind of Object.values(DEFAULT_FINANCIAL_CONFIG.indicators)) {
+      if (ind.key === 'onTimePayments') continue
       for (const i of ind.indices ?? []) {
         expect(i.points, `${ind.key}/${i.key} tem ponto positivo`).toBeLessThanOrEqual(0)
       }
-      expect(ind.points, `${ind.key} tem ponto positivo`).toBeLessThanOrEqual(0)
     }
+  })
+
+  it('teto de 100 (PMO): a soma do pior caso dos indicadores é −100', () => {
+    const pior = (k: string) => Math.min(0, ...(DEFAULT_FINANCIAL_CONFIG.indicators as any)[k].indices.map((i: any) => i.points))
+    const soma = ['overdueBills', 'trustReleases', 'renegotiations', 'onTimePayments', 'paymentMethod']
+      .reduce((a, k) => a + pior(k), 0)
+    expect(soma).toBe(-100)
   })
 
   it('forma de pagamento fora da planilha fica em zero, não em negativo', () => {
@@ -140,5 +150,16 @@ describe('pontuação por faixa', () => {
     // Zero é "não pontua", e é diferente de um palpite.
     const c = contrato({ paymentForm: 'Sebratel - Contrato Corporativo' })
     expect(pontosDe(c, 'paymentMethod')).toBe(0)
+  })
+})
+
+describe('entrada no módulo (26/12/2026)', () => {
+  it('contrato novo com a 1ª fatura ainda não vencida fica fora', async () => {
+    const { inFinancialModule } = await import('./financialEngine')
+    expect(inFinancialModule(contrato({ totalInvoices: 1, finInvoices: 0 } as any))).toBe(false)
+    expect(inFinancialModule(contrato({ totalInvoices: 1, finInvoices: 1 } as any))).toBe(true)
+    expect(inFinancialModule(contrato({ totalInvoices: 1, finInvoices: 0, trustReleases: 1 } as any))).toBe(true)
+    // snapshot antigo, sem finInvoices: vale o total emitido
+    expect(inFinancialModule(contrato({ totalInvoices: 3 }))).toBe(true)
   })
 })

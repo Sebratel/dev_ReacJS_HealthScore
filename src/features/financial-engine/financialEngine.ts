@@ -10,6 +10,18 @@ const clamp = (v: number, min = 0, max = 100) => Math.min(max, Math.max(min, Mat
 
 // Dias de atraso → chave da faixa. Exportada porque o ETL classifica com ESTA
 // função: se cada lado tivesse a sua, os cortes divergiriam no primeiro ajuste.
+/**
+ * Quem entra no módulo Financeiro (26/12/2026): fatura VENCIDA na janela móvel,
+ * desbloqueio por confiança ou renegociação na janela. O contrato novo cuja
+ * primeira fatura ainda não venceu fica fora (sem leitura não pontua) — antes
+ * ele entrava só com a nota da forma de pagamento. Snapshot antigo, sem
+ * finInvoices: cai no total de faturas emitidas.
+ */
+export function inFinancialModule(c: Pick<RealClient, 'totalInvoices' | 'trustReleases' | 'renegotiations'> & { finInvoices?: number }): boolean {
+  const faturas = typeof c.finInvoices === 'number' ? c.finInvoices : c.totalInvoices
+  return faturas > 0 || c.trustReleases > 0 || c.renegotiations > 0
+}
+
 export function lateKeyOf(dias: number | null | undefined): string | null {
   if (dias == null || dias <= 0) return null
   return (LATE_RANGES.find((r) => dias <= r.maxDias) ?? LATE_RANGES[LATE_RANGES.length - 1]).key
@@ -32,9 +44,8 @@ function scoreClient(c: RealClient, config: FinancialEngineConfig) {
     v += points
   }
 
-  // 1. Faturas Atrasadas — faixa da PIOR fatura paga em atraso.
-  // Sem leitura de dias (contrato novo, sem fatura paga) não pontua: ausência
-  // de dado não é bom pagamento.
+  // 1. Faturas Atrasadas — faixa do PIOR atraso na janela da RG-01 (12 meses fechados + o mês corrente)
+  // (fatura paga: até o pagamento; em aberto: até a data da carga).
   const lateKey = c.finWorstLateKey ?? null
   if (ind.overdueBills.mode === 'manual') {
     const faixa = lateKey ? ind.overdueBills.indices?.find((i) => i.key === lateKey) : undefined
@@ -42,7 +53,7 @@ function scoreClient(c: RealClient, config: FinancialEngineConfig) {
   } else if (overdueTotal > 0) {
     add('overdueBills', `${overdueTotal} fatura(s) em atraso`, -Math.min(overdueTotal * 15, 60))
   }
-  // 2. Liberações por Confiança — escada de recorrência (meses consecutivos).
+  // 2. Liberações por Confiança — uma vez por fatura; eventual × recorrente.
   const trustKey = c.finTrustKey ?? null
   if (ind.trustReleases.mode === 'manual') {
     const faixa = trustKey ? ind.trustReleases.indices?.find((i) => i.key === trustKey) : undefined
@@ -50,8 +61,7 @@ function scoreClient(c: RealClient, config: FinancialEngineConfig) {
   } else if (c.trustReleases > 0) {
     add('trustReleases', `${c.trustReleases} desbloqueio(s) por confiança`, -Math.min(c.trustReleases * 8, 32))
   }
-  // 3. Renegociações — mesma escada: dois meses seguidos pesam quase o triplo
-  // de dois meses espalhados.
+  // 3. Renegociações — uma vez por fatura; eventual × recorrente.
   const renegKey = c.finRenegKey ?? null
   if (ind.renegotiations.mode === 'manual') {
     const faixa = renegKey ? ind.renegotiations.indices?.find((i) => i.key === renegKey) : undefined
@@ -59,7 +69,7 @@ function scoreClient(c: RealClient, config: FinancialEngineConfig) {
   } else if (c.renegotiations > 0) {
     add('renegotiations', `${c.renegotiations} renegociação(ões)`, -Math.min(c.renegotiations * 15, 45))
   }
-  // 4. Faturas pagas no prazo — antes do vencimento ou no próprio dia.
+  // 4. Faturas em dia — positivo só sem nenhum atraso na janela (chave do ETL).
   const onTimeKey = c.finOnTimeKey ?? null
   if (ind.onTimePayments.mode === 'manual') {
     const faixa = onTimeKey ? ind.onTimePayments.indices?.find((i) => i.key === onTimeKey) : undefined
@@ -78,16 +88,17 @@ function scoreClient(c: RealClient, config: FinancialEngineConfig) {
 
   // Breakdown: todos os indicadores configurados, com atributo real + pontuação
   const realValue: Record<FinancialIndicatorKey, string> = {
-    overdueBills: c.finWorstLateDays != null
-      ? `pior atraso: ${c.finWorstLateDays} dia(s)`
-      : (overdueTotal > 0 ? `${overdueTotal} fatura(s) em aberto` : 'sem atraso'),
-    trustReleases: trustKey === 'nunca' ? 'nunca usou'
-      : `${c.trustReleases} em ${c.finTrustMeses ?? 0} mês(es)${trustKey?.startsWith('rc:') ? ' · consecutivos' : ''}`,
-    renegotiations: renegKey === 'nunca' ? 'nunca solicitou'
-      : `${c.renegotiations} em ${c.finRenegMeses ?? 0} mês(es)${renegKey?.startsWith('rc:') ? ' · consecutivos' : ''}`,
+    overdueBills: c.finWorstLateDays != null && c.finWorstLateDays > 0
+      ? `pior atraso: ${c.finWorstLateDays} dia(s)${c.finOpenLateDays != null && c.finOpenLateDays >= c.finWorstLateDays ? ' (em aberto)' : ''}`
+      : (c.finInvoices ? 'sem atraso em 12 meses' : 'sem fatura em 12 meses'),
+    trustReleases: !trustKey || trustKey === 'nunca'
+      ? `nunca usou em 12 meses${c.finTrustFalhas ? ` · ${c.finTrustFalhas} de bloqueio indevido (não conta)` : ''}`
+      : `${c.trustReleases} fatura(s) em ${c.finTrustMeses ?? 0} mês(es)${trustKey.startsWith('rc:') ? ` · ${c.finTrustSeq ?? 0} seguidos` : ''}${c.finTrustFalhas ? ` · ${c.finTrustFalhas} de bloqueio indevido (não conta)` : ''}`,
+    renegotiations: !renegKey || renegKey === 'nunca' ? 'nunca solicitou em 12 meses'
+      : `${c.renegotiations} fatura(s) em ${c.finRenegMeses ?? 0} mês(es)${renegKey.startsWith('rc:') ? ` · ${c.finRenegSeq ?? 0} seguidos` : ''}`,
     onTimePayments: onTimeKey
-      ? `${onTimeKey === 'antes' ? 'antes do vencimento' : 'no dia'} (${c.finPaidBefore ?? 0} antes, ${c.finPaidOnDay ?? 0} no dia)`
-      : 'sem leitura',
+      ? `${onTimeKey === 'ed_antes' ? 'antes do vencimento' : 'no dia'} (${c.finPaidBefore ?? 0} antes, ${c.finPaidOnDay ?? 0} no dia)`
+      : (c.finWorstLateDays && c.finWorstLateDays > 0 ? '— (teve atraso)' : 'sem leitura'),
     paymentMethod: c.paymentForm || 'Não informado',
   }
   const indicators = FINANCIAL_INDICATOR_ORDER.map((key) => ({
