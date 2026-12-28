@@ -17,6 +17,7 @@ import { DEFAULT_NETWORK_CONFIG, NET_INDICATOR_ORDER } from '@/features/network-
 import { DEFAULT_FIELD_CONFIG, FIELD_INDICATOR_ORDER } from '@/features/field-engine/fieldConfig'
 import { DEFAULT_INSTALLATION_CONFIG, INSTALL_INDICATOR_ORDER } from '@/features/installation-engine/installationConfig'
 import { DEFAULT_RELATIONSHIP_CONFIG, REL_INDICATOR_ORDER } from '@/features/relationship-engine/relationshipConfig'
+import { DEFAULT_SUPPORT_CONFIG, SUPPORT_INDICATOR_ORDER } from '@/features/support-engine/supportConfig'
 
 // Engine e setor são a mesma coisa vista de dois ângulos (o cálculo e o dono
 // do indicador), então as chaves e os rótulos moram num lugar só — em
@@ -42,6 +43,7 @@ export const INDICATOR_CATALOG: Record<EngineKey, { order: string[]; defaults: R
   field: { order: FIELD_INDICATOR_ORDER, defaults: defaultsOf(DEFAULT_FIELD_CONFIG) },
   installation: { order: INSTALL_INDICATOR_ORDER, defaults: defaultsOf(DEFAULT_INSTALLATION_CONFIG) },
   relationship: { order: REL_INDICATOR_ORDER, defaults: defaultsOf(DEFAULT_RELATIONSHIP_CONFIG) },
+  support: { order: SUPPORT_INDICATOR_ORDER, defaults: defaultsOf(DEFAULT_SUPPORT_CONFIG) },
 }
 
 export type IndicatorLabelMap = Record<EngineKey, Record<string, string>>
@@ -55,6 +57,7 @@ export function useIndicatorLabelMap(): IndicatorLabelMap {
   const field = useAppStore((s) => s.fieldConfig)
   const installation = useAppStore((s) => s.installationConfig)
   const relationship = useAppStore((s) => s.relationshipConfig)
+  const support = useAppStore((s) => s.supportConfig)
   return useMemo(() => ({
     financial: defaultsOf(financial),
     commercial: defaultsOf(commercial),
@@ -63,7 +66,8 @@ export function useIndicatorLabelMap(): IndicatorLabelMap {
     field: defaultsOf(field),
     installation: defaultsOf(installation),
     relationship: defaultsOf(relationship),
-  }), [financial, commercial, connection, network, field, installation, relationship])
+    support: defaultsOf(support),
+  }), [financial, commercial, connection, network, field, installation, relationship, support])
 }
 
 // Resolve o nome exibido de um indicador: nome salvo → padrão → fallback → key.

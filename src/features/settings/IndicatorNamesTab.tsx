@@ -29,7 +29,7 @@ export function IndicatorNamesTab() {
   const store = useAppStore()
   const [open, setOpen] = useState<Record<EngineKey, boolean>>({
     financial: true, commercial: false, connection: false, network: false,
-    field: false, installation: false, relationship: false,
+    field: false, installation: false, relationship: false, support: false,
   })
 
   // Config vigente + action de update de cada engine (mesmo shape do resto do app).
@@ -41,6 +41,7 @@ export function IndicatorNamesTab() {
     field: { config: store.fieldConfig, update: store.updateFieldIndicator },
     installation: { config: store.installationConfig, update: store.updateInstallationIndicator },
     relationship: { config: store.relationshipConfig, update: store.updateRelationshipIndicator },
+    support: { config: store.supportConfig, update: store.updateSupportIndicator },
   }
 
   return (

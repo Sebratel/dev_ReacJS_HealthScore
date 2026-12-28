@@ -23,16 +23,50 @@ describe('Relacionamento — contrato sem protocolo', () => {
     for (const i of s.indicators) expect(i.points).toBe(0)
   })
 
-  it('quem tem protocolo continua pontuando como antes', () => {
-    // 2 protocolos (−10), recorrência de 20 dias (−50), atraso médio de 30 h (−45)
+  it('quem tem protocolo continua pontuando', () => {
+    // 2 protocolos (0), recorrência de 20 dias (−50), atraso médio de 30 h (−25)
     const s = scoreOf({ relProtocolCount: 2, relRecurrenceDays: 20, relAvgOverageHours: 30 })
-    expect(s.healthScore).toBe(0)
-    // 1 protocolo, 3 anos depois da venda, no prazo: −10 + 0 + 5
-    expect(scoreOf({ relProtocolCount: 1, relRecurrenceDays: 1100, relAvgOverageHours: 0 }).healthScore).toBe(95)
+    expect(s.healthScore).toBe(25)
+    // 1 protocolo, 3 anos depois da venda, no prazo: 0 + 0 + 0
+    expect(scoreOf({ relProtocolCount: 1, relRecurrenceDays: 1100, relAvgOverageHours: 0 }).healthScore).toBe(100)
   })
 
   it('ameaça de cancelamento continua valendo', () => {
     const s = scoreOf({ relProtocolCount: 1, relRecurrenceDays: 1100, relCancelThreats: 1 })
-    expect(s.healthScore).toBe(65) // −10 − 30 + 5
+    expect(s.healthScore).toBe(70) // 0 − 30 + 0
+  })
+})
+
+describe('Relacionamento — Qtd. de Protocolos (régua da PMO, 24/12/2026)', () => {
+  // 3 anos depois da venda, no prazo: recorrência 0 e SLA 0, só a
+  // quantidade pontua.
+  const pontos = (n: number) =>
+    scoreOf({ relProtocolCount: n, relRecurrenceDays: 1100, relAvgOverageHours: 0 }).healthScore - 100
+
+  it.each([
+    [1, 0], [3, 0],
+    [4, -10], [8, -10],
+    [9, -20], [15, -20],
+    [16, -25], [25, -25],
+    [26, -30], [60, -30],
+  ])('%i protocolos → %i', (n, esperado) => {
+    expect(pontos(n)).toBe(esperado)
+  })
+})
+
+describe('Relacionamento — Satisfação (SLA) (pontos da PMO, 24/12/2026)', () => {
+  // 1 protocolo, 3 anos depois da venda: quantidade e recorrência 0, só o SLA pontua.
+  const pontos = (h: number) =>
+    scoreOf({ relProtocolCount: 1, relRecurrenceDays: 1100, relAvgOverageHours: h }).healthScore - 100
+
+  it.each([
+    [0, 0],
+    [0.5, -5], [1, -5],
+    [1.5, -10], [2, -10],
+    [3, -15], [6, -15],
+    [12, -20], [24, -20],
+    [30, -25], [200, -25],
+  ])('atraso médio de %s h → %i', (h, esperado) => {
+    expect(pontos(h)).toBe(esperado)
   })
 })

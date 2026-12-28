@@ -68,6 +68,7 @@ export default function AiPredictivePage() {
   const fieldConfig = useAppStore((s) => s.fieldConfig)
   const installationConfig = useAppStore((s) => s.installationConfig)
   const relationshipConfig = useAppStore((s) => s.relationshipConfig)
+  const supportConfig = useAppStore((s) => s.supportConfig)
   const thresholds = useAppStore((s) => s.healthThresholds)
   const criticalThreshold = thresholds.high_risk
 
@@ -84,7 +85,7 @@ export default function AiPredictivePage() {
   useEffect(() => {
     let alive = true
     setLoading(true)
-    const configs = { financial: financialConfig, commercial: commercialConfig, connection: connectionConfig, network: networkConfig, field: fieldConfig, installation: installationConfig, relationship: relationshipConfig }
+    const configs = { financial: financialConfig, commercial: commercialConfig, connection: connectionConfig, network: networkConfig, field: fieldConfig, installation: installationConfig, relationship: relationshipConfig, support: supportConfig }
     const timer = setTimeout(() => {
       fetchDashboard({ configs, thresholds, name: filters.name, contract: filters.contract, city: filters.city, billing: filters.billing, company: filters.company, segment: filters.segment, person: filters.person, topN: 12 })
         .then((d) => { if (alive) { setData(d); setError(null) } })
@@ -92,7 +93,7 @@ export default function AiPredictivePage() {
         .finally(() => { if (alive) setLoading(false) })
     }, 300)
     return () => { alive = false; clearTimeout(timer) }
-  }, [financialConfig, commercialConfig, connectionConfig, networkConfig, fieldConfig, installationConfig, relationshipConfig, thresholds, filters.name, filters.contract, filters.city, filters.billing, filters.company, filters.segment, filters.person, reloadKey])
+  }, [financialConfig, commercialConfig, connectionConfig, networkConfig, fieldConfig, installationConfig, relationshipConfig, supportConfig, thresholds, filters.name, filters.contract, filters.city, filters.billing, filters.company, filters.segment, filters.person, reloadKey])
 
   const monthlyData = useMemo(() => (data?.monthly ?? []).map((m) => ({ month: m.month, 'No prazo': m.onTime, 'Em atraso': m.late, 'Em aberto': m.overdue })), [data])
 

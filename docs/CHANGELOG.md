@@ -1,6 +1,7 @@
 # Changelog
 
 ## 1.0.0 — em desenvolvimento
+- **Suporte (módulo novo)**: quantas vezes o cliente acionou e foi atendido remotamente por Suporte e COR (falha, configuração, senha, informação, ISA), sem agenda de campo, pela média por mês em até 12 meses, com a lista dos protocolos e filtro por equipe. Entra no Health Score geral como os demais; os pontos são proposta até a PMO validar.
 - **Todos os módulos**: filtros de Faturamento, Empresa (Sebratel × Sebratel Empresas), Segmento (Fibra, Telefonia, Ambos) e Pessoa (PF, PJ) na barra de filtros. ([filtros](FILTROS_SEGMENTACAO.md#os-quatro-filtros))
 - **Base**: contratos de Telefonia e da Sebratel Empresas sem conexão de internet passam a entrar. ([base](FILTROS_SEGMENTACAO.md#quem-entra-na-base))
 - **Base**: rádio das quatro cidades da operação vendida sai da base ativa e das retiradas, reconhecido pelo equipamento; conversor de mídia conta como fibra, também nos cancelados. ([rádio](FILTROS_SEGMENTACAO.md#rádio))

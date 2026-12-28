@@ -128,6 +128,8 @@ export interface EngineScreenProps<Agg, S extends EngineScoreBase> {
   buildAggregates?: (rows: S[], agg: Agg) => AggregateGroup[]
   renderConfigModal: (open: boolean, onClose: () => void) => ReactNode
   footerNote?: string
+  /** Recorte próprio do módulo, enviado junto da requisição e mostrado acima do ranking. */
+  teamFilter?: { value: string; label: string }[]
 }
 
 export function EngineScreen<Agg, S extends EngineScoreBase>(props: EngineScreenProps<Agg, S>) {
@@ -139,6 +141,7 @@ export function EngineScreen<Agg, S extends EngineScoreBase>(props: EngineScreen
   const [page, setPage] = useState(0)
   // Ordenação clicável — null = padrão do servidor (healthScore asc, pior 1º).
   const [sort, setSort] = useState<{ key: string; dir: 'asc' | 'desc' } | null>(null)
+  const [team, setTeam] = useState('')
   const [configOpen, setConfigOpen] = useState(false)
   const [dataOpen, setDataOpen] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
@@ -158,6 +161,7 @@ export function EngineScreen<Agg, S extends EngineScoreBase>(props: EngineScreen
           billing: filters.billing, company: filters.company, segment: filters.segment, person: filters.person,
           classification: tab === 'all' ? undefined : tab,
           sortKey: sort?.key, sortDir: sort?.dir,
+          team: team || undefined,
         })
         if (alive) { setData(res); setError(null) }
       } catch (e) {
@@ -167,7 +171,7 @@ export function EngineScreen<Agg, S extends EngineScoreBase>(props: EngineScreen
       }
     }, 300)
     return () => { alive = false; clearTimeout(timer) }
-  }, [engineKey, config, thresholds, page, tab, filters.name, filters.contract, filters.city, filters.billing, filters.company, filters.segment, filters.person, sort, reloadKey])
+  }, [engineKey, config, thresholds, page, tab, filters.name, filters.contract, filters.city, filters.billing, filters.company, filters.segment, filters.person, sort, reloadKey, team])
 
   const changeFilters = (f: ContractFilterState) => { setFilters(f); setPage(0) }
   const changeTab = (t: Tab) => { setTab(t); setPage(0) }
@@ -196,12 +200,12 @@ export function EngineScreen<Agg, S extends EngineScoreBase>(props: EngineScreen
     if (!dataOpen) return
     let alive = true
     setDataLoading(true)
-    fetchEngine<Agg, S>(engineKey, { config, thresholds, page: 0, pageSize: dataQty, name: filters.name, contract: filters.contract, city: filters.city, billing: filters.billing, company: filters.company, segment: filters.segment, person: filters.person })
+    fetchEngine<Agg, S>(engineKey, { config, thresholds, page: 0, pageSize: dataQty, name: filters.name, contract: filters.contract, city: filters.city, billing: filters.billing, company: filters.company, segment: filters.segment, person: filters.person, team: team || undefined })
       .then((res) => { if (alive) { setDataRows(res.scores); setDataAgg(res.aggregates) } })
       .catch(() => { if (alive) { setDataRows([]); setDataAgg(null) } })
       .finally(() => { if (alive) setDataLoading(false) })
     return () => { alive = false }
-  }, [dataOpen, engineKey, config, thresholds, filters.name, filters.contract, filters.city, filters.billing, filters.company, filters.segment, filters.person, dataQty])
+  }, [dataOpen, engineKey, config, thresholds, filters.name, filters.contract, filters.city, filters.billing, filters.company, filters.segment, filters.person, dataQty, team])
 
   const aggregates = useMemo(
     () => (props.buildAggregates && dataAgg ? props.buildAggregates(dataRows, dataAgg) : undefined),
@@ -277,6 +281,12 @@ export function EngineScreen<Agg, S extends EngineScoreBase>(props: EngineScreen
                 {label} <span className="font-mono ml-1 opacity-70">{count.toLocaleString('pt-BR')}</span>
               </button>
             ))}
+            {props.teamFilter && (
+              <select value={team} onChange={(e) => { setTeam(e.target.value); setPage(0) }} aria-label="Equipe"
+                className="ml-auto text-[10px] px-2.5 py-1.5 rounded-lg border border-outline bg-surface-container-low text-on-surface/85 focus:outline-none focus:border-primary/50">
+                {props.teamFilter.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </select>
+            )}
             {loading && <span className="flex items-center gap-1 text-[10px] text-on-surface-variant ml-1"><Loader2 size={11} className="animate-spin" /> atualizando…</span>}
           </div>
 
