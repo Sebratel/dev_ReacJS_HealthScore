@@ -5,7 +5,7 @@ import type {
 } from '@/types'
 import {
   DEFAULT_FIELD_CONFIG, FIELD_INDICATOR_ORDER, bucketByMax,
-  PROTOCOL_RANGES, SLA_OVERDUE_RANGES, AVG_SLA_RANGES,
+  PROTOCOL_RANGES, SLA_OVERDUE_RANGES, AVG_SLA_RANGES, avgSlaHours,
 } from './fieldConfig'
 import { scoreToHealthClass } from '@/utils/health'
 import { clientProtocolRate, clientExposureMonths, fmtRate } from './exposure'
@@ -66,7 +66,7 @@ function scoreClient(c: RealClient, config: FieldEngineConfig) {
   if (c.protocolCount > 0) {
     range('slaOverdue', bucketByMax(effectiveSlaLate(c), SLA_OVERDUE_RANGES).key, 'SLA atrasado')
     const avg = effectiveAvgSla(c)
-    if (avg !== null) range('avgSla', bucketByMax(avg, AVG_SLA_RANGES).key, 'Média SLA')
+    if (avg !== null) range('avgSla', bucketByMax(avgSlaHours(avg), AVG_SLA_RANGES).key, 'Média SLA')
   }
   {
     const indicator = ind.clientRequest
@@ -74,6 +74,33 @@ function scoreClient(c: RealClient, config: FieldEngineConfig) {
       const cr = scoreClientRequest(c.clientReq, indicator.indices)
       for (const f of cr.factors) factors.push({ ...f, impact: f.points >= 0 ? 'positive' : 'negative' })
       if (cr.total) { byKey.clientRequest = cr.total; v += cr.total }
+    }
+  }
+  // Reagendamentos sem improdutiva (PMO, 26/12/2026): pontos por protocolo.
+  {
+    const indicator = ind.reschedule
+    const n = c.reagProtocols ?? 0
+    if (indicator && indicator.mode === 'manual' && n > 0) {
+      const per = indicator.indices.find((i) => i.key === 'protocolo')?.points ?? 0
+      if (per) {
+        factors.push({ label: `Reagendamentos sem improdutiva: ${n} protocolo${n > 1 ? 's' : ''} × ${per}`, points: per * n, impact: per > 0 ? 'positive' : 'negative' })
+        byKey.reschedule = per * n
+        v += per * n
+      }
+    }
+  }
+  // Preventivo executado (PMO, 26/12/2026): pontos por mês com preventivo.
+  {
+    const indicator = ind.preventive
+    const months = c.preventiveMonths ?? 0
+    if (indicator && indicator.mode === 'manual' && months > 0) {
+      const per = indicator.indices.find((i) => i.key === 'mes')?.points ?? 0
+      const pts = per * months
+      if (pts) {
+        factors.push({ label: `Preventivos: ${months} ${months === 1 ? 'mês' : 'meses'} × ${per > 0 ? '+' : ''}${per}`, points: pts, impact: pts >= 0 ? 'positive' : 'negative' })
+        byKey.preventive = pts
+        v += pts
+      }
     }
   }
   multi('reasons', c.reasons, 'Motivo')
@@ -107,10 +134,12 @@ export function buildEngineScores(clients: RealClient[], config: FieldEngineConf
       avgSla: (() => {
         if (c.protocolCount === 0) return '— (sem protocolo no período)'
         const a = effectiveAvgSla(c)
-        if (a !== null) return `${a.toFixed(1)} d`
+        if (a !== null) return `${Math.round(avgSlaHours(a))} h`
         return c.clientReq ? '— (só protocolos a pedido do cliente)' : '— (só protocolos em aberto)'
       })(),
       clientRequest: fmtClientRequest(c.clientReq),
+      reschedule: c.reagProtocols ? `${c.reagProtocols} protocolo${c.reagProtocols > 1 ? 's' : ''} com mais reagendamentos que improdutivas` : '—',
+      preventive: c.preventiveMonths ? `${c.preventiveMonths} ${c.preventiveMonths === 1 ? 'mês' : 'meses'} com preventivo executado` : '—',
       technician: c.technicians.length ? c.technicians.join(', ') : '—',
     }
     const indicators = FIELD_INDICATOR_ORDER.filter((k) => config.indicators[k]).map((key) => ({

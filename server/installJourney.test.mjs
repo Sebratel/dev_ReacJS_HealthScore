@@ -4,7 +4,7 @@
 // de 44 h). Só a 1ª instalação do contrato; trecho sem dado fica neutro.
 import { describe, it, expect } from 'vitest'
 import { getDefaultSql } from '../scripts/queries/registry.mjs'
-import { computeJourneys, channelOf, umovSalesSince } from '../scripts/sla/journey.mjs'
+import { computeJourneys, channelOf, umovSalesSince, isEarly, turnoOf } from '../scripts/sla/journey.mjs'
 import { buildUmovIndex, createUmovMatcher, fetchDataset, loadUmovIndex, _resetUmovCache, normalizarCpf } from '../scripts/sla/umov.mjs'
 import { DEFAULT_INSTALLATION_CONFIG, DELIVERY_REF_HOURS } from '../src/features/installation-engine/installationConfig.ts'
 import { buildInstallationEngineData } from '../src/features/installation-engine/installationEngine.ts'
@@ -124,21 +124,21 @@ describe('pontuação da Instalação', () => {
     expect(keys).toEqual(expect.arrayContaining(['saleToRegister', 'bkoTime', 'deliveryTime', 'slaOverdue']))
     expect(DELIVERY_REF_HOURS).toBe(44)
   })
-  it('sem jornada: só o SLA (0 atraso = +5), trechos neutros', () => {
+  it('sem jornada: só o SLA (0 atraso = 0), trechos neutros', () => {
     const s = score(base)
     expect(s.healthScore).toBe(100)
     expect(pts(s, 'bkoTime')).toBe(0)
     expect(s.indicators.find((i) => i.key === 'bkoTime').value).toMatch(/sem 1ª instalação/)
   })
-  it('faixas: dentro da meta/média +5; acima pontua negativo', () => {
+  it('faixas: dentro da meta/média 0; acima pontua negativo (0/−5/−10/−15, PMO 27/12/2026)', () => {
     const s = score({ ...base, installSlaLateCount: 1, installJourney: journey({ saleHours: 0.5, bkoHours: 13, installHours: 90 }) })
-    expect(pts(s, 'saleToRegister')).toBe(5)
-    expect(pts(s, 'bkoTime')).toBe(-10)
-    expect(pts(s, 'deliveryTime')).toBe(-32)
-    expect(pts(s, 'slaOverdue')).toBe(-12)
-    expect(s.healthScore).toBe(100 + 5 - 10 - 32 - 12)
-    expect(score({ ...base, installJourney: journey({ installHours: 44 }) }).indicators.find((i) => i.key === 'deliveryTime').points).toBe(5)
-    expect(score({ ...base, installJourney: journey({ bkoHours: 24.1 }) }).indicators.find((i) => i.key === 'bkoTime').points).toBe(-32)
+    expect(pts(s, 'saleToRegister')).toBe(0)
+    expect(pts(s, 'bkoTime')).toBe(-5)
+    expect(pts(s, 'deliveryTime')).toBe(-15)
+    expect(pts(s, 'slaOverdue')).toBe(-10)
+    expect(s.healthScore).toBe(100 + 0 - 5 - 15 - 10)
+    expect(score({ ...base, installJourney: journey({ installHours: 44 }) }).indicators.find((i) => i.key === 'deliveryTime').points).toBe(0)
+    expect(score({ ...base, installJourney: journey({ bkoHours: 24.1 }) }).indicators.find((i) => i.key === 'bkoTime').points).toBe(-15)
   })
   it('trecho null é neutro e a tela mostra o motivo', () => {
     const s = score({ ...base, installJourney: journey({ saleNote: 'venda interna', bkoHours: 2, installNote: 'sem alocação do patrimônio' }) })
@@ -181,5 +181,49 @@ describe('SQL da jornada e do prazo (M12)', () => {
   it('prazo da instalação até a alocação; o da manutenção não muda', () => {
     for (const id of ['Q_INST_PROT', 'Q_COH_INST_PROT']) expect(getDefaultSql(id)).toContain('patrimony_packing_list_items')
     for (const id of ['Q_FIELD_PROT', 'Q_COH_FIELD_PROT']) expect(getDefaultSql(id)).not.toContain('patrimony_packing_list_items')
+  })
+})
+
+// ── Antecipado (PMO, 27/12/2026): 1º agendamento × 1ª alocação, por turno ──
+describe('antecipado', () => {
+  it('turno pelo horário: manhã < 12 h, tarde < 18 h', () => {
+    expect(turnoOf('2027-01-10 09:00:00')).toBe(1)
+    expect(turnoOf('2027-01-10 14:00:00')).toBe(2)
+    expect(turnoOf('2027-01-10 19:00:00')).toBe(3)
+  })
+  it('agendado 10/01 tarde, alocado 10/01 9 h = antecipado; mesmo turno ou depois, não', () => {
+    expect(isEarly('2027-01-10 09:00:00', '2027-01-10|2')).toBe(true)
+    expect(isEarly('2027-01-09 16:00:00', '2027-01-10|1')).toBe(true)
+    expect(isEarly('2027-01-10 16:59:57', '2027-01-10|2')).toBe(false)
+    expect(isEarly('2027-01-10 10:00:00', '2027-01-10|1')).toBe(false)
+    expect(isEarly('2027-01-11 08:00:00', '2027-01-10|2')).toBe(false)
+    expect(isEarly(null, '2027-01-10|2')).toBe(false)
+    expect(isEarly('2027-01-10 09:00:00', null)).toBe(false)
+  })
+  it('computeJourneys leva a 1ª reserva e o antecipado', () => {
+    const j = computeJourneys([linha({ primeira_alocacao: '2026-10-03 09:00:00', agenda_1a: '2026-10-03|2' })]).get('100')
+    expect(j).toMatchObject({ firstSlot: '2026-10-03|2', early: true })
+    expect(computeJourneys([linha({})]).get('100')).toMatchObject({ firstSlot: null, early: false })
+  })
+  it('SQL: 1ª reserva da agenda pela reserved_date, como data|turno; a coorte limita pela data de corte', () => {
+    for (const id of ['Q_INST_JOURNEY', 'Q_COH_INST_JOURNEY']) {
+      const sql = norm(getDefaultSql(id))
+      expect(sql).toContain("to_char(sx.slot_date, 'YYYY-MM-DD') || '|' || sx.shift")
+      expect(sql).toContain('order by sx.reserved_date, sx.begin_date limit 1) agenda_1a')
+    }
+    expect(norm(getDefaultSql('Q_COH_INST_JOURNEY'))).toContain('sx.reserved_date < ($3::date + 1)')
+  })
+  it('SLA: sem atraso e antecipado = +10; com atraso vale o atraso', () => {
+    const early = journey({ early: true })
+    expect(pts(score({ ...base, installJourney: early }), 'slaOverdue')).toBe(10)
+    expect(pts(score({ ...base, installJourney: journey({ early: false }) }), 'slaOverdue')).toBe(0)
+    expect(pts(score({ ...base, installSlaLateCount: 1, installJourney: early }), 'slaOverdue')).toBe(-10)
+    expect(DEFAULT_INSTALLATION_CONFIG.indicators.slaOverdue.indices.find((i) => i.key === 'antecipado').points).toBe(10)
+  })
+  it('Pontuação Sugerida classifica o antecipado na faixa própria', () => {
+    const d = ENGINE_DEFS.find((x) => x.engineKey === 'installation' && x.indicatorKey === 'slaOverdue')
+    expect(d.classify({ ...base, installJourney: journey({ early: true }) })).toEqual(['antecipado'])
+    expect(d.classify({ ...base, installSlaLateCount: 1, installJourney: journey({ early: true }) })).toEqual(['1'])
+    expect(d.indicesOf().map((i) => i.key)).toContain('antecipado')
   })
 })

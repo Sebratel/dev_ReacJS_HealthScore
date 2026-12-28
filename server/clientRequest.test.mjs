@@ -35,12 +35,12 @@ describe('regra e SQL', () => {
 describe('pontos', () => {
   const t = (info) => scoreClientRequest(info, CLIENT_REQ_INDICES).total
   const base = { ok: 0, falha: 0, neutro: 0, atrasosPerdoados: 0, avgSlaRestante: 1 }
-  it('+3 por atendido, limite +5; −3 por falha, limite −9', () => {
-    expect(t({ ...base, ok: 1 })).toBe(3)
-    expect(t({ ...base, ok: 3 })).toBe(5)
-    expect(t({ ...base, falha: 1 })).toBe(-3)
-    expect(t({ ...base, falha: 4 })).toBe(-9)
-    expect(t({ ...base, ok: 1, falha: 1 })).toBe(0)
+  it('PMO 26/12/2026: atendido 0; não atendido −5, limite −10', () => {
+    expect(t({ ...base, ok: 1 })).toBe(0)
+    expect(t({ ...base, ok: 3 })).toBe(0)
+    expect(t({ ...base, falha: 1 })).toBe(-5)
+    expect(t({ ...base, falha: 4 })).toBe(-10)
+    expect(t({ ...base, ok: 1, falha: 1 })).toBe(-5)
     expect(t({ ...base, neutro: 2 })).toBe(0)
   })
 })
@@ -53,10 +53,10 @@ describe('engine', () => {
   }
   const s = (x) => buildFieldEngineData([x], DEFAULT_FIELD_CONFIG).scores[0]
   it('sem M7 nada muda: 100 − 5 − 20 + 0 = 75', () => expect(s(c).healthScore).toBe(75))
-  it('1 atraso a pedido atendido no dia: atraso cai para 1, média sem ele, +3', () => {
+  it('1 atraso a pedido atendido no dia: atraso cai para 1, média sem ele, 0 ponto', () => {
     const r = s({ ...c, clientReq: { ok: 1, falha: 0, neutro: 0, atrasosPerdoados: 1, avgSlaRestante: 0.8 } })
-    // 100 − 5 (protocolos) − 10 (1 atraso) + 5 (média ≤ 1 d) + 3 (pedido atendido)
-    expect(r.healthScore).toBe(93)
+    // 100 − 5 (protocolos) − 10 (1 atraso) + 0 (média de 19 h) + 0 (pedido atendido)
+    expect(r.healthScore).toBe(85)
     expect(r.indicators.find((i) => i.key === 'slaOverdue').value).toBe('1 (+1 a pedido do cliente, não contam)')
   })
   it('só protocolos perdoados: Média de SLA fica sem nota', () => {
@@ -68,15 +68,23 @@ describe('engine', () => {
     const r = s({ ...c, slaLateCount: 0, avgSlaDays: null })
     expect(r.indicators.find((i) => i.key === 'avgSla').points).toBe(0)
     expect(r.indicators.find((i) => i.key === 'avgSla').value).toBe('— (só protocolos em aberto)')
-    // 100 − 5 (protocolos) + 5 (nenhum atraso), sem a Média de SLA
-    expect(r.healthScore).toBe(100)
+    // 100 − 5 (protocolos) + 0 (nenhum atraso), sem a Média de SLA
+    expect(r.healthScore).toBe(95)
   })
-  it('média ≤ 1 dia continua ganhando +5', () => {
+  it('média até 12 h vale 0 (27/12/2026; era +5)', () => {
     const r = s({ ...c, slaLateCount: 0, avgSlaDays: 0.5 })
-    expect(r.indicators.find((i) => i.key === 'avgSla').points).toBe(5)
+    expect(r.indicators.find((i) => i.key === 'avgSla').points).toBe(0)
   })
-  it('falha conta o atraso normal e −3', () => {
+  it('falha conta o atraso normal e −5', () => {
     const r = s({ ...c, clientReq: { ok: 0, falha: 1, neutro: 0, atrasosPerdoados: 0, avgSlaRestante: 2.5 } })
-    expect(r.healthScore).toBe(72)
+    expect(r.healthScore).toBe(70)
+  })
+})
+
+describe('Média de SLA (PMO, 26/12/2026)', () => {
+  it('todo protocolo a pedido do cliente sai da média; sem desfecho "remarcado"', () => {
+    const sql = norm(getDefaultSql('Q_FIELD_CLIENT_REQ'))
+    expect(sql).toContain('avg(sla_days) filter (where not a_pedido and sla_days is not null)')
+    expect(sql).not.toContain("then 'neutro'")
   })
 })

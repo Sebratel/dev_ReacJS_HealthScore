@@ -2,17 +2,19 @@
 // Tabela de pesos das visitas improdutivas — Manutenção e Instalação
 // (itens M6 e Instalação, decididos em 03/11/2026).
 //
-// Conceito geral do Health Score: quando a ação é do cliente e o atendemos como
-// ele pediu, conta A FAVOR (+); quando a causa é da empresa, conta CONTRA (−).
+// Pontos (PMO, 26/12/2026, iguais na Manutenção e na Instalação): improdutiva
+// pela empresa −5; pelo cliente −1 (antes: empresa −10 e cliente +3, a favor).
 // Chuva e risco entram como empresa. O motivo vem como código no texto do
 // relato da visita (MAN.*, INST.*, OPER.*). O técnico às vezes usa o código da
 // outra área: vale o significado do código, e a área é a do protocolo
 // (instalação ou manutenção).
 //
 // Conta 1 por visita (protocolo × dia) e código, inclusive em protocolo
-// cancelado (proposta de 01/12/2026, decidida em 10/12/2026 — P13). Pontos somados por
-// contrato, com limite: o lado contra para
-// em −18 e o lado a favor em +5. Cada código pode ser ajustado na tela
+// cancelado (proposta de 01/12/2026, decidida em 10/12/2026 — P13).
+// No contrato (PMO, 27/12/2026, Manutenção e Instalação): uma improdutiva vale
+// o ponto do código (empresa −5, cliente −1); duas ou mais, de qualquer causa,
+// valem −5 no total (antes: soma com limite de −18). Visita com código de
+// 0 ponto (2.015) não entra na contagem. Cada código pode ser ajustado na tela
 // Configurar; os valores abaixo são os iniciais.
 // ─────────────────────────────────────────────────────────────────────────
 
@@ -26,8 +28,10 @@ export interface ImprodCode {
   causa: ImprodCause
 }
 
-export const IMPROD_DEFAULT_POINTS: Record<ImprodCause, number> = { empresa: -10, cliente: 3, processo: 0 }
-export const IMPROD_LIMITS = { min: -18, max: 5 }
+export const IMPROD_DEFAULT_POINTS: Record<ImprodCause, number> = { empresa: -5, cliente: -1, processo: 0 }
+export const IMPROD_LIMITS = { min: -5, max: 0 }
+/** Duas ou mais visitas improdutivas (com ponto) no contrato = −5 no total. */
+export const IMPROD_MULTI = { minVisits: 2, points: -5 }
 
 export const IMPROD_CODES: ImprodCode[] = [
   // Manutenção
@@ -97,10 +101,11 @@ export function improdIndices(): ImprodIndex[] {
 export interface ImprodFactor { label: string; points: number }
 
 /**
- * Pontos das improdutivas de um contrato: pontos do código × ocorrências,
- * somados; lado contra limitado a IMPROD_LIMITS.min e lado a favor a
- * IMPROD_LIMITS.max. Quando o limite corta, entra um fator de ajuste para que
- * a soma dos fatores bata com o total.
+ * Pontos das improdutivas de um contrato: uma visita vale o ponto do código;
+ * duas ou mais (de qualquer causa, só as de código com ponto) valem
+ * IMPROD_MULTI.points no total. Lado contra limitado a IMPROD_LIMITS.min e
+ * lado a favor a IMPROD_LIMITS.max. Quando a regra corta, entra um fator de
+ * ajuste para que a soma dos fatores bata com o total.
  */
 export function scoreImprodutives(
   codes: Record<string, number> | undefined,
@@ -109,14 +114,21 @@ export function scoreImprodutives(
   const factors: ImprodFactor[] = []
   let neg = 0
   let pos = 0
+  let visits = 0
   for (const [code, n] of Object.entries(codes ?? {})) {
     if (!n) continue
     const idx = indices.find((i) => i.key === code)
     if (!idx || !idx.points) continue
+    visits += n
     const pts = idx.points * n
     factors.push({ label: `Improdutiva: ${idx.label} ×${n}`, points: pts })
     if (pts < 0) neg += pts
     else pos += pts
+  }
+  if (visits >= IMPROD_MULTI.minVisits) {
+    const raw = neg + pos
+    if (raw !== IMPROD_MULTI.points) factors.push({ label: `Improdutivas: ${visits} visitas (2 ou mais) = ${IMPROD_MULTI.points}`, points: IMPROD_MULTI.points - raw })
+    return { total: IMPROD_MULTI.points, factors }
   }
   const negC = Math.max(neg, IMPROD_LIMITS.min)
   const posC = Math.min(pos, IMPROD_LIMITS.max)

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { X, SlidersHorizontal, Brain, Hand, RotateCcw, Database, ChevronDown, ChevronUp, Search } from 'lucide-react'
+import { X, SlidersHorizontal, Brain, Hand, RotateCcw, Database, ChevronDown, ChevronUp, Search, Lock } from 'lucide-react'
 import { useAppStore } from '@/store/appStore'
 import { INSTALL_INDICATOR_ORDER } from './installationConfig'
 import type { InstallationIndicatorConfig, FinancialIndicatorMode, FinancialIndicatorIndex } from '@/types'
@@ -22,13 +22,36 @@ function ModeToggle({ mode, onChange }: { mode: FinancialIndicatorMode; onChange
   )
 }
 
-function PointsInput({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+function PointsInput({ value, onChange, disabled }: { value: number; onChange: (v: number) => void; disabled?: boolean }) {
   const sign = value > 0 ? 'text-risk-low' : value < 0 ? 'text-risk-critical' : 'text-on-surface/70'
   return (
     <div className="flex items-center gap-1.5 shrink-0">
-      <input type="number" value={value} onChange={(e) => onChange(Number(e.target.value))}
-        className={cn('w-16 bg-surface border border-outline rounded-md px-2 py-1 text-sm font-mono text-right focus:outline-none focus:border-primary/50 transition-colors', sign)} />
+      <input type="number" value={value} disabled={disabled} onChange={(e) => onChange(Number(e.target.value))}
+        className={cn('w-16 bg-surface border border-outline rounded-md px-2 py-1 text-sm font-mono text-right focus:outline-none focus:border-primary/50 transition-colors', sign,
+          disabled && 'opacity-60 pointer-events-none')} />
       <span className="text-[10px] text-on-surface-variant">pts</span>
+    </div>
+  )
+}
+
+/** Aviso do peso travado por regra (abre ao clicar no cadeado). */
+function LockedNotice({ label, reason, onClose }: { label: string; reason: string; onClose: () => void }) {
+  return (
+    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4" role="dialog" aria-modal="true">
+      <div className="absolute inset-0 bg-scrim/40" onClick={onClose} />
+      <div className="relative w-full max-w-md bg-surface-container-low border border-outline rounded-xl shadow-2xl p-4">
+        <div className="flex items-start gap-2.5">
+          <div className="w-7 h-7 rounded-lg bg-primary/15 flex items-center justify-center shrink-0"><Lock size={13} className="text-primary" /></div>
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-on-surface">Peso travado por regra</p>
+            <p className="text-[11px] text-on-surface-variant mt-0.5 truncate" title={label}>{label}</p>
+          </div>
+        </div>
+        <p className="text-xs text-on-surface/85 leading-relaxed mt-3">{reason}</p>
+        <div className="flex justify-end mt-4">
+          <button onClick={onClose} className="text-[11px] px-3.5 py-1.5 rounded-lg bg-primary/15 text-primary border border-primary/30 hover:bg-primary/25 transition-all font-medium">Entendi</button>
+        </div>
+      </div>
     </div>
   )
 }
@@ -36,6 +59,7 @@ function PointsInput({ value, onChange }: { value: number; onChange: (v: number)
 function IndexList({ indicatorKey, indices, dynamic }: { indicatorKey: string; indices: FinancialIndicatorIndex[]; dynamic: boolean }) {
   const updateInstallationIndex = useAppStore((s) => s.updateInstallationIndex)
   const [q, setQ] = useState('')
+  const [notice, setNotice] = useState<FinancialIndicatorIndex | null>(null)
   const filtered = useMemo(() => {
     const t = q.trim().toLowerCase()
     return t ? indices.filter((i) => i.label.toLowerCase().includes(t)) : indices
@@ -55,13 +79,27 @@ function IndexList({ indicatorKey, indices, dynamic }: { indicatorKey: string; i
       <div className={cn('space-y-1 pr-1', dynamic && 'max-h-60 overflow-y-auto scrollbar-thin')}>
         {shown.map((idx) => (
           <div key={idx.key} className="flex items-center justify-between gap-2 bg-surface/50 rounded-lg px-3 py-1.5">
-            <span className="text-xs text-on-surface/85 truncate" title={idx.label}>{idx.label}</span>
-            <PointsInput value={idx.points} onChange={(v) => updateInstallationIndex(indicatorKey as any, idx.key, v)} />
+            <span className="text-xs text-on-surface/85 truncate flex items-center gap-1.5" title={idx.label}>
+              {idx.locked && (
+                <button type="button" onClick={() => setNotice(idx)} title="Peso travado por regra — clique para ver o motivo"
+                  className="text-primary hover:text-primary/80 shrink-0"><Lock size={12} /></button>
+              )}
+              <span className="truncate">{idx.label}</span>
+            </span>
+            {idx.locked ? (
+              <div role="button" tabIndex={0} onClick={() => setNotice(idx)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setNotice(idx) }}
+                title="Peso travado por regra — clique para ver o motivo" className="shrink-0 cursor-pointer">
+                <PointsInput value={idx.points} onChange={() => {}} disabled />
+              </div>
+            ) : (
+              <PointsInput value={idx.points} onChange={(v) => updateInstallationIndex(indicatorKey as any, idx.key, v)} />
+            )}
           </div>
         ))}
         {filtered.length > VISIBLE_CAP && <p className="text-[10px] text-on-surface-variant text-center py-1">+{filtered.length - VISIBLE_CAP} — refine a busca</p>}
         {filtered.length === 0 && <p className="text-[11px] text-on-surface-variant/90 px-1">Nada encontrado.</p>}
       </div>
+      {notice?.locked && <LockedNotice label={notice.label} reason={notice.locked} onClose={() => setNotice(null)} />}
     </div>
   )
 }

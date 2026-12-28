@@ -4,13 +4,14 @@
 // Protocolo de manutenção marcado "a pedido do cliente" (checklist; sem ele, a
 // máscara do relato; a partir de 01/11/2026 só o checklist) tem um de três
 // desfechos, calculados na query Q_FIELD_CLIENT_REQ:
-//   ok     — sem improdutiva e encerrado no dia agendado: conta A FAVOR, o
-//            atraso não conta e o protocolo sai da Média de SLA;
-//   neutro — o cliente remarcou (improdutiva do cliente, que já soma pela
-//            tabela de pesos): o atraso não conta e sai da média, sem bônus;
-//   falha  — improdutiva da empresa ou encerrado depois do dia agendado: é
-//            protocolo normal (atraso conta, entra na média) e conta CONTRA.
-// Pontos por protocolo, somados, com limite (+5 a favor, −9 contra).
+//   ok     — sem improdutiva da empresa e encerrado no dia agendado: 0 ponto,
+//            e o atraso não conta;
+//   falha  — improdutiva da empresa ou encerrado depois do dia agendado: o
+//            atraso conta e o protocolo vale −5.
+// PMO, 26/12/2026: atendido = 0 e não atendido = −5; o desfecho "remarcado
+// pelo cliente" saiu (o checklist não registra a remarcação: a data agendada
+// lida é a atual). TODO protocolo a pedido do cliente sai da Média de SLA.
+// Pontos por protocolo, somados, com limite de −10.
 // ─────────────────────────────────────────────────────────────────────────
 
 export interface ClientRequestInfo {
@@ -18,7 +19,7 @@ export interface ClientRequestInfo {
   falha: number
   neutro: number
   atrasosPerdoados: number
-  /** Média de SLA (dias) sem os protocolos ok/neutro; null = não sobrou protocolo encerrado. */
+  /** Média de SLA (dias) sem os protocolos a pedido do cliente; null = não sobrou protocolo encerrado. */
   avgSlaRestante: number | null
 }
 
@@ -28,11 +29,11 @@ interface WithClientReq {
   clientReq?: ClientRequestInfo
 }
 
-export const CLIENT_REQ_LIMITS = { min: -9, max: 5 }
+export const CLIENT_REQ_LIMITS = { min: -10, max: 0 }
 
 export const CLIENT_REQ_INDICES = [
-  { key: 'atendido', label: 'Atendido no dia que o cliente pediu (por protocolo)', points: 3 },
-  { key: 'falha', label: 'Não atendido: improdutiva da empresa ou encerrado depois do dia pedido (por protocolo)', points: -3 },
+  { key: 'atendido', label: 'Atendido no dia que o cliente pediu (por protocolo)', points: 0 },
+  { key: 'falha', label: 'Não atendido: improdutiva da empresa ou encerrado depois do dia pedido (por protocolo)', points: -5 },
 ]
 
 /** SLAs atrasados que contam: tira os atrasos dos protocolos ok/neutro. */

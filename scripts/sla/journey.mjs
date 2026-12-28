@@ -16,6 +16,10 @@
 //                      corridas (visão do cliente). O Financeiro não entra.
 //                      Sem alocação de patrimônio fica neutro.
 // Em aberto (sem agendamento ou sem alocação) não pontua.
+// Antecipado (PMO, 27/12/2026): a 1ª alocação do patrimônio caiu num dia
+// anterior ao do 1º agendamento, ou no mesmo dia num turno anterior (manhã
+// antes da tarde). 1º agendamento = a 1ª reserva da agenda (data e turno);
+// compara turno, não horário (a agenda reserva blocos de 30 min/1 h).
 // ─────────────────────────────────────────────────────────────────────────
 import { horasUteis, horasCorridas } from './horasUteis.mjs'
 
@@ -28,6 +32,29 @@ export function umovSalesSince(from) {
 }
 const txt = (v) => (v === null || v === undefined ? '' : String(v).trim())
 const arred = (v) => (v === null || v === undefined ? null : Math.round(v * 100) / 100)
+
+/** Turno de um horário "YYYY-MM-DD HH:MI:SS": 1 manhã (< 12 h), 2 tarde (< 18 h), 3 noite. */
+export function turnoOf(dt) {
+  const h = Number(txt(dt).slice(11, 13))
+  if (!Number.isFinite(h)) return null
+  return h < 12 ? 1 : h < 18 ? 2 : 3
+}
+/**
+ * Antecipado: alocação em dia anterior ao 1º agendamento, ou no mesmo dia em
+ * turno anterior. `agenda1a` = "YYYY-MM-DD|turno" (Q_INST_JOURNEY).
+ */
+export function isEarly(alocacao, agenda1a) {
+  const a = txt(alocacao); const g = txt(agenda1a)
+  if (!a || !g) return false
+  const [dia, turnoTxt] = g.split('|')
+  const turno = Number(turnoTxt)
+  const diaAloc = a.slice(0, 10)
+  if (!dia || !diaAloc) return false
+  if (diaAloc < dia) return true
+  if (diaAloc > dia || !Number.isFinite(turno)) return false
+  const t = turnoOf(a)
+  return t !== null && t < turno
+}
 
 export function channelOf(canal) {
   const t = txt(canal).toLowerCase()
@@ -92,6 +119,8 @@ export function computeJourneys(rows, a1Da = null, sales = []) {
       saleNote,
       bkoHours,
       installHours,
+      firstSlot: txt(r.agenda_1a) || null,
+      early: isEarly(alocacao, r.agenda_1a),
       installNote: installHours !== null ? null
         : !agendamento ? 'sem agendamento'
         : !alocacao ? 'sem alocação do patrimônio'
