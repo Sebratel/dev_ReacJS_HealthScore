@@ -25,8 +25,11 @@ describe('C1 — bairro é chave cidade + bairro', () => {
   })
   it('"Centro" de cidades diferentes tem nota própria', () => {
     const config = cfg((i) => { i.neighborhood.indices = [{ key: 'Canoas · Centro', label: 'Canoas · Centro', points: -8 }, { key: 'São Leopoldo · Centro', label: 'São Leopoldo · Centro', points: 4 }] })
-    expect(score(cli({ city: 'Canoas' }), config).indicators.find((x) => x.key === 'neighborhood').points).toBe(-8)
-    expect(score(cli({}), config).indicators.find((x) => x.key === 'neighborhood').points).toBe(4)
+    // D6-3: os dois bairros precisam de 100 clientes ativos para serem avaliados
+    const areaBase = ['Canoas', 'São Leopoldo'].flatMap((city) => Array.from({ length: 100 }, (_, i) => cli({ clientId: `${city}-${i}`, city })))
+    const sc = (c) => buildCommercialEngineData([c], config, { areaBase }).scores[0]
+    expect(sc(cli({ city: 'Canoas' })).indicators.find((x) => x.key === 'neighborhood').points).toBe(-8)
+    expect(sc(cli({})).indicators.find((x) => x.key === 'neighborhood').points).toBe(4)
   })
   it('lista do ETL e da sugestão na mesma chave', () => {
     expect(getDefaultSql('Q_COMM_HOODS')).toContain("|| ' · ' ||")
