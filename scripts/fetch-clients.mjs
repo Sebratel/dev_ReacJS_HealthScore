@@ -350,7 +350,8 @@ try {
   // AutoISP — quedas de PPPoE: mudanças de status da ONU agregadas por
   // contrato + status (cross-DB). Banco opcional: sem DB_AUTOISP_* no .env o
   // ETL segue sem o sinal (onuStatusCounts fica vazio). O casamento com a base
-  // é por contract_id (→ contract_number) com fallback em client_id.
+  // é por contract_id (→ contract_number) com fallback em client_id, só para
+  // contrato com conexão própria (ver applyOnu).
   const onuByContract = new Map()
   const onuByClient = new Map()
   // Dias (AAAA-MM-DD, Brasília) com cada status negativo — base da régua de 90
@@ -525,10 +526,12 @@ try {
   const ONU_WINDOW = 90
   const ymdShift = (ymd, days) => { const d = new Date(`${ymd}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10) }
   const todayBr = new Date(Date.now() - 3 * 3600 * 1000).toISOString().slice(0, 10)
-  const applyOnu = (c) => {
-    // `clientId` agora é o contrato; o fallback do AutoISP vem por pessoa.
+  const applyOnu = (c, hasConnection) => {
+    // `clientId` agora é o contrato; o fallback do AutoISP vem por pessoa. Contrato
+    // sem conexão (telefonia) não tem ONU: por pessoa, levaria as quedas da
+    // internet do mesmo cliente.
     const byContract = c.contractNumber && onuByContract.get(c.contractNumber)
-    const m = byContract || onuByClient.get(c.personId)
+    const m = byContract || (hasConnection && onuByClient.get(c.personId))
     if (!m) return
     c.onuStatusCounts = { ...m }
     const end = c.cancellationDate ? ymdShift(c.cancellationDate, -1) : todayBr
@@ -793,7 +796,7 @@ try {
   const finFalhas = clients.reduce((a, c) => a + (c.finTrustFalhas || 0), 0)
   console.log(`Financeiro: ${finComAtraso}/${clients.length} com atraso na janela de 12 meses · ${finFalhas} desbloqueio(s) de bloqueio indevido anulado(s).`)
 
-  for (const c of clients) applyOnu(c)
+  for (const c of clients) applyOnu(c, c.netConnections > 0)
   const withOnu = clients.filter((c) => Object.keys(c.onuStatusCounts).length > 0).length
   if (onuByContract.size || onuByClient.size) console.log(`ONU (AutoISP): ${withOnu}/${clients.length} contratos com mudanças de status casadas na base.`)
 
