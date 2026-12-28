@@ -1,12 +1,13 @@
 // Improdutivas (M6 e Instalação, 03/11/2026): causa da empresa (inclui chuva e
 // risco) conta contra; ação do cliente atendida como pediu conta a favor.
-// Pontos somados, limite −18 / +5. Agendamento fica informativo.
+// Agendamento fica informativo. PMO 27/12/2026: uma improdutiva = ponto do
+// código (empresa −5, cliente −1); duas ou mais, de qualquer causa = −5.
 // 01/12/2026 (decidido em 10/12/2026, P13): conta 1 por visita (protocolo ×
 // dia) e código, inclusive em protocolo cancelado; 2.015 (improdutiva sem
 // código de motivo) entra como causa 'processo', 0 ponto.
 import { describe, it, expect } from 'vitest'
 import { getDefaultSql } from '../scripts/queries/registry.mjs'
-import { IMPROD_CODES, IMPROD_LIMITS, improdIndices, scoreImprodutives } from '../src/utils/improdutive.ts'
+import { IMPROD_CODES, IMPROD_LIMITS, IMPROD_MULTI, improdIndices, scoreImprodutives } from '../src/utils/improdutive.ts'
 import { DEFAULT_FIELD_CONFIG } from '../src/features/field-engine/fieldConfig.ts'
 import { buildFieldEngineData } from '../src/features/field-engine/fieldEngine.ts'
 import { DEFAULT_INSTALLATION_CONFIG } from '../src/features/installation-engine/installationConfig.ts'
@@ -35,37 +36,42 @@ describe('tabela de códigos', () => {
   it('pedido, ausência, inviabilidade e cancelamento do cliente são cliente', () => {
     for (const c of ['MAN.002', 'MAN.003', 'MAN.008', 'MAN.009', 'MAN.011', 'INST.001', 'INST.002', 'INST.003', 'INST.006', 'INST.013', 'INST.016', 'INST.020', 'INST.021']) expect(causa(c)).toBe('cliente')
   })
-  it('pontos iniciais: empresa −10, cliente +3; limites −18 / +5', () => {
+  it('pontos iniciais (PMO, 26/12/2026): empresa −5, cliente −1; 2 ou mais = −5 (27/12/2026)', () => {
     const idx = improdIndices()
-    expect(idx.find((i) => i.key === 'MAN.001').points).toBe(-10)
-    expect(idx.find((i) => i.key === 'MAN.002').points).toBe(3)
-    expect(IMPROD_LIMITS).toEqual({ min: -18, max: 5 })
+    expect(idx.find((i) => i.key === 'MAN.001').points).toBe(-5)
+    expect(idx.find((i) => i.key === 'MAN.002').points).toBe(-1)
+    expect(IMPROD_LIMITS).toEqual({ min: -5, max: 0 })
+    expect(IMPROD_MULTI).toEqual({ minVisits: 2, points: -5 })
   })
 })
 
-describe('soma com limite', () => {
+describe('uma improdutiva = ponto do código; 2 ou mais = −5', () => {
   const idx = improdIndices()
   const total = (codes) => scoreImprodutives(codes, idx).total
-  it('1 da empresa = −10; 4 de chuva param em −18', () => {
-    expect(total({ 'MAN.001': 1 })).toBe(-10)
-    expect(total({ 'MAN.004': 4 })).toBe(-18)
+  it('1 da empresa = −5; 4 de chuva = −5 (2 ou mais)', () => {
+    expect(total({ 'MAN.001': 1 })).toBe(-5)
+    expect(total({ 'MAN.004': 4 })).toBe(-5)
   })
-  it('1 do cliente = +3; 2 param em +5', () => {
-    expect(total({ 'MAN.002': 1 })).toBe(3)
-    expect(total({ 'MAN.002': 1, 'MAN.008': 1 })).toBe(5)
+  it('1 do cliente = −1; 2 do cliente = −5', () => {
+    expect(total({ 'MAN.002': 1 })).toBe(-1)
+    expect(total({ 'MAN.002': 1, 'MAN.008': 1 })).toBe(-5)
+    expect(total({ 'MAN.002': 2 })).toBe(-5)
   })
-  it('lados somam: 1 da empresa e 1 do cliente = −7', () => {
-    expect(total({ 'MAN.006': 1, 'MAN.002': 1 })).toBe(-7)
+  it('1 da empresa e 1 do cliente = −5', () => {
+    expect(total({ 'MAN.006': 1, 'MAN.002': 1 })).toBe(-5)
   })
-  it('fatores somam o total, incluindo o ajuste do limite', () => {
-    const r = scoreImprodutives({ 'MAN.004': 4, 'MAN.002': 3 }, idx)
-    expect(r.factors.reduce((a, f) => a + f.points, 0)).toBe(r.total)
-    expect(r.total).toBe(-18 + 5)
+  it('fatores somam o total, incluindo o ajuste da regra', () => {
+    for (const codes of [{ 'MAN.004': 4, 'MAN.002': 3 }, { 'MAN.002': 2 }]) {
+      const r = scoreImprodutives(codes, idx)
+      expect(r.factors.reduce((a, f) => a + f.points, 0)).toBe(r.total)
+      expect(r.total).toBe(-5)
+    }
   })
   it('código desconhecido é ignorado', () => expect(total({ 'MAN.999': 3 })).toBe(0))
   it('2.015 não pontua e não mexe no resto', () => {
     expect(total({ '2.015': 3 })).toBe(0)
-    expect(total({ '2.015': 2, 'MAN.001': 1 })).toBe(-10)
+    expect(total({ '2.015': 2, 'MAN.001': 1 })).toBe(-5)
+    expect(total({ '2.015': 2, 'MAN.002': 1 })).toBe(-1)
   })
 })
 
@@ -100,9 +106,9 @@ describe('engines', () => {
     expect(s.indicators.find((i) => i.key === 'scheduleCount').points).toBe(0)
     expect(field(exemplo).healthScore).toBe(75)
   })
-  it('Manutenção: Daniela (4 chuva) = −18; cliente que reagendou ganha +3', () => {
-    expect(field({ ...exemplo, improdCodes: { 'MAN.004': 4 } }).healthScore).toBe(57)
-    expect(field({ ...exemplo, improdCodes: { 'MAN.002': 1 } }).healthScore).toBe(78)
+  it('Manutenção: Daniela (4 chuva) = −5; cliente que reagendou leva −1', () => {
+    expect(field({ ...exemplo, improdCodes: { 'MAN.004': 4 } }).healthScore).toBe(70)
+    expect(field({ ...exemplo, improdCodes: { 'MAN.002': 1 } }).healthScore).toBe(74)
     expect(field({ ...exemplo, improdCodes: { 'MAN.004': 4 } }).indicators.find((i) => i.key === 'improdutive').value).toBe('MAN.004 ×4')
   })
   it('Instalação: Alterações de Agendamento não pontua; improdutiva pontua', () => {
@@ -112,9 +118,9 @@ describe('engines', () => {
     }
     const s0 = buildInstallationEngineData([base], DEFAULT_INSTALLATION_CONFIG).scores[0]
     expect(s0.indicators.find((i) => i.key === 'scheduleCount').points).toBe(0)
-    const s1 = buildInstallationEngineData([{ ...base, installImprodCodes: { 'INST.004': 1 } }], DEFAULT_INSTALLATION_CONFIG).scores[0]
-    expect(s1.healthScore).toBe(s0.healthScore - 10)
+    const s1 = buildInstallationEngineData([{ ...base, installImprodCodes: { 'INST.017': 1 } }], DEFAULT_INSTALLATION_CONFIG).scores[0]
+    expect(s1.healthScore).toBe(s0.healthScore - 5)
     const s2 = buildInstallationEngineData([{ ...base, installImprodCodes: { 'INST.006': 1 } }], DEFAULT_INSTALLATION_CONFIG).scores[0]
-    expect(s2.healthScore).toBe(s0.healthScore + 3)
+    expect(s2.healthScore).toBe(s0.healthScore - 1)
   })
 })

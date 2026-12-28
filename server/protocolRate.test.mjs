@@ -1,14 +1,40 @@
 // Item M2 (03/11/2026): Manutenção pontua protocolos por mês de exposição.
 import { describe, it, expect } from 'vitest'
-import { exposureMonths, protocolsPerMonth, clientProtocolRate, PROTOCOL_WINDOW_START, MIN_EXPOSURE_MONTHS } from '../src/features/field-engine/exposure.ts'
+import { exposureMonths, protocolsPerMonth, clientProtocolRate, windowStartFor, activeWindowStartFor, activeRefDate, MIN_EXPOSURE_MONTHS, WINDOW_FLOOR as WINDOW_FLOOR_TS } from '../src/features/field-engine/exposure.ts'
 import { PROTOCOL_RANGES, bucketByMax, DEFAULT_FIELD_CONFIG } from '../src/features/field-engine/fieldConfig.ts'
 import { buildFieldEngineData } from '../src/features/field-engine/fieldEngine.ts'
-import { FROM_DATE } from '../scripts/queries/registry.mjs'
+import { ACTIVE_WIN_START, WINDOW_FLOOR, winStart } from '../scripts/queries/registry.mjs'
 
 const band = (count, months) => bucketByMax(protocolsPerMonth(count, months), PROTOCOL_RANGES).key
 
 describe('exposição', () => {
-  it('janela do front = FROM_DATE do ETL', () => expect(PROTOCOL_WINDOW_START).toBe(FROM_DATE))
+  it('RG-01: 12 meses fechados + o mês em andamento; o mês antigo sai quando o corrente fecha', () => {
+    expect(windowStartFor('2027-01-01')).toBe('2026-01-01')
+    expect(windowStartFor('2027-01-15')).toBe('2026-01-01')
+    expect(windowStartFor('2027-01-30')).toBe('2026-01-01')
+    expect(windowStartFor('2027-01-31')).toBe('2026-02-01')
+    expect(windowStartFor('2026-12-31')).toBe('2026-01-01')
+    expect(windowStartFor('2027-02-28')).toBe('2026-03-01')
+    expect(windowStartFor('2028-02-28')).toBe('2027-02-01') // bissexto: fevereiro só fecha no dia 29
+    expect(windowStartFor('2027-03-20')).toBe('2026-03-01')
+    expect(windowStartFor(new Date('2027-06-10T12:00:00Z'))).toBe('2026-06-01')
+  })
+  it('RG-01: nos ativos a janela não começa antes de 01/01/2026 (cargas de dezembro/2026)', () => {
+    expect(windowStartFor('2026-12-15')).toBe('2025-12-01')
+    expect(activeWindowStartFor('2026-12-15')).toBe('2026-01-01')
+    expect(activeWindowStartFor('2027-01-15')).toBe('2026-01-01')
+    expect(activeWindowStartFor('2027-01-31')).toBe('2026-02-01')
+  })
+  it('RG-08: referência dos ativos = dia anterior (fuso de Brasília)', () => {
+    expect(activeRefDate(new Date('2027-01-01T03:05:00Z'))).toBe('2026-12-31') // 00h05 em Brasília
+    expect(activeWindowStartFor(activeRefDate(new Date('2027-01-01T03:05:00Z')))).toBe('2026-01-01')
+    expect(activeWindowStartFor(activeRefDate(new Date('2027-02-01T03:05:00Z')))).toBe('2026-02-01')
+  })
+  it('RG-01: o SQL usa a mesma regra', () => {
+    expect(winStart('x')).toBe("(date_trunc('month', x::date + 1) - interval '12 months')")
+    expect(ACTIVE_WIN_START).toBe("greatest((date_trunc('month', (current_date - 1)::date + 1) - interval '12 months'), date '2026-01-01')")
+    expect(WINDOW_FLOOR).toBe(WINDOW_FLOOR_TS)
+  })
   it('contrato anterior à janela conta desde o início da janela', () => {
     expect(exposureMonths('2023-05-10', '2026-01-01', '2026-11-03')).toBeCloseTo(10.1, 1)
   })

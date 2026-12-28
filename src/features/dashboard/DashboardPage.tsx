@@ -108,6 +108,7 @@ export default function DashboardPage() {
   const fieldConfig = useAppStore((s) => s.fieldConfig)
   const installationConfig = useAppStore((s) => s.installationConfig)
   const relationshipConfig = useAppStore((s) => s.relationshipConfig)
+  const supportConfig = useAppStore((s) => s.supportConfig)
   const thresholds = useAppStore((s) => s.healthThresholds)
 
   const [data, setData] = useState<DashboardResponse | null>(null)
@@ -136,14 +137,14 @@ export default function DashboardPage() {
   useEffect(() => {
     let alive = true
     setLoading(true)
-    const configs = { financial: financialConfig, commercial: commercialConfig, connection: connectionConfig, network: networkConfig, field: fieldConfig, installation: installationConfig, relationship: relationshipConfig }
+    const configs = { financial: financialConfig, commercial: commercialConfig, connection: connectionConfig, network: networkConfig, field: fieldConfig, installation: installationConfig, relationship: relationshipConfig, support: supportConfig }
     // Ao filtrar, sobe o topN para trazer todos os resultados do filtro (não só o top 8).
     fetchDashboard({ configs, thresholds, name: debounced.name, contract: debounced.contract, city: filters.city, billing: filters.billing, company: filters.company, segment: filters.segment, person: filters.person, topN: hasFilter ? 50 : 8, ocultarEmPlano })
       .then((d) => { if (alive) { setData(d); setError(null) } })
       .catch((e) => { if (alive) setError(e instanceof ApiError ? e : new ApiError(0, 'Erro inesperado.')) })
       .finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
-  }, [financialConfig, commercialConfig, connectionConfig, networkConfig, fieldConfig, installationConfig, relationshipConfig, thresholds, reloadKey, debounced, filters.city, filters.billing, filters.company, filters.segment, filters.person, hasFilter, ocultarEmPlano])
+  }, [financialConfig, commercialConfig, connectionConfig, networkConfig, fieldConfig, installationConfig, relationshipConfig, supportConfig, thresholds, reloadKey, debounced, filters.city, filters.billing, filters.company, filters.segment, filters.person, hasFilter, ocultarEmPlano])
 
   const compData = useMemo(
     () => (data ? data.summaries.filter((e) => e.analyzed > 0).map((e) => ({ name: e.label, score: e.avgHealthScore })).sort((a, b) => a.score - b.score) : []),
@@ -224,7 +225,7 @@ export default function DashboardPage() {
             cancela 1 precisa aparecer como 1 saída, não como nada. */}
         <KpiCard label="Contratos Ativos" value={(totals?.contracts ?? 0).toLocaleString('pt-BR')} subtitle={`Ticket médio ${formatCurrency((totals?.mrr ?? 0) / Math.max(1, totals?.contracts ?? 0))}`} icon={<Users size={14} />} variant="brand" />
         <KpiCard label="MRR (Base Ativa)" value={formatCurrency(totals?.mrr ?? 0)} subtitle="Receita recorrente mensal" icon={<DollarSign size={14} />} variant="success" iconColor="text-risk-low" />
-        <KpiCard label="Health Score Global" value={`${globalHealth}/100`} subtitle={scoredEngines.length === data.summaries.length ? `Média dos ${data.summaries.length} módulos` : `Média dos ${scoredEngines.length} módulos com contratos no filtro`} icon={<Activity size={14} />} variant={globalHealth < 50 ? 'danger' : globalHealth < 70 ? 'warning' : 'success'} iconColor={globalHealth < 50 ? 'text-risk-critical' : 'text-risk-low'} />
+        <KpiCard label="Health Score Global" value={`${globalHealth}/100`} subtitle={scoredEngines.length === data.summaries.length ? `Média ponderada dos ${data.summaries.length} módulos` : `Média ponderada dos ${scoredEngines.length} módulos com contratos no filtro`} icon={<Activity size={14} />} variant={globalHealth < 50 ? 'danger' : globalHealth < 70 ? 'warning' : 'success'} iconColor={globalHealth < 50 ? 'text-risk-critical' : 'text-risk-low'} />
         <KpiCard label="Contratos em Risco" value={rk.atRiskCount.toLocaleString('pt-BR')} subtitle={`Receita em risco: ${formatCurrency(rk.revenueAtRiskMonthly)}/mês`} hint={RECEITA_RISCO_DEF} icon={<AlertTriangle size={14} />} variant="danger" iconColor="text-risk-critical" />
       </div>
 
@@ -247,7 +248,7 @@ export default function DashboardPage() {
             return (
               <button key={e.key} onClick={() => navigate(e.route)} className="text-left bg-surface-container-lowest border border-outline rounded-2xl p-4 shadow-card hover:shadow-card-md hover:border-outline-strong hover:-translate-y-0.5 transition-all duration-200 group">
                 <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs font-bold text-on-surface">{e.label}</span>
+                  <span className="text-xs font-bold text-on-surface">{e.label} <span className="text-[10px] font-mono font-normal text-on-surface-variant">peso {data.moduleWeights[e.key]?.toLocaleString('pt-BR')}%</span></span>
                   <ChevronRight size={13} className="text-on-surface-variant/90 group-hover:text-primary transition-colors" />
                 </div>
                 {e.analyzed === 0 ? (

@@ -9,7 +9,9 @@
 // ─────────────────────────────────────────────────────────────────────────
 import { describe, it, expect } from 'vitest'
 import { mergeEngineConfig } from './mergeEngineConfig'
+import { DEFAULT_RELATIONSHIP_CONFIG } from '@/features/relationship-engine/relationshipConfig'
 import { DEFAULT_FINANCIAL_CONFIG } from '@/features/financial-engine/financialConfig'
+import { DEFAULT_INSTALLATION_CONFIG } from '@/features/installation-engine/installationConfig'
 import { buildEngineScores } from '@/features/financial-engine/financialEngine'
 import type { RealClient } from '@/types'
 
@@ -48,16 +50,16 @@ describe('mergeEngineConfig', () => {
       monthlyValue: 100, paymentForm: 'PF - MENSAL - E-MAIL',
       onTimeInvoices: 0, lateInvoices: 0, overdueInvoices: 0, totalInvoices: 0,
       renegotiations: 2, trustReleases: 0, equipment: [], onuStatusCounts: {},
-      finWorstLateDays: 45, finWorstLateKey: 'd45',
-      finOnTimeKey: 'antes', finRenegKey: 'rc:rc2', finTrustKey: 'nunca',
+      finWorstLateDays: 45, finWorstLateKey: 'a45p',
+      finOnTimeKey: null, finRenegKey: 'rc:m2', finTrustKey: 'nunca',
     } as unknown as RealClient
 
     const [s] = buildEngineScores([c], merged)
     const atraso = s.indicators.find((i) => i.key === 'overdueBills')!
     const reneg = s.indicators.find((i) => i.key === 'renegotiations')!
 
-    expect(atraso.points, 'faixa de atraso não pontuou').toBe(-50)
-    expect(reneg.points, 'recorrência não pontuou').toBe(-40)
+    expect(atraso.points, 'faixa de atraso não pontuou').toBe(-40)
+    expect(reneg.points, 'recorrência não pontuou').toBe(-15)
     expect(s.classification).toBe('critical')
   })
 
@@ -86,5 +88,51 @@ describe('mergeEngineConfig', () => {
   it('sem nada salvo, devolve o default intacto', () => {
     expect(mergeEngineConfig(DEFAULT_FINANCIAL_CONFIG, null)).toBe(DEFAULT_FINANCIAL_CONFIG)
     expect(mergeEngineConfig(DEFAULT_FINANCIAL_CONFIG, undefined)).toBe(DEFAULT_FINANCIAL_CONFIG)
+  })
+
+  it('faixa fixa que saiu do código não volta pelo salvo', () => {
+    // Qtd. de Protocolos do Relacionamento trocou de régua em 24/12/2026. A
+    // config gravada antes tem as faixas antigas: elas não podem aparecer na
+    // tela, e a nota delas não pode cair nas faixas novas.
+    const salvo = {
+      indicators: {
+        protocolCount: {
+          key: 'protocolCount', label: 'Qtd. de Protocolos', dynamic: false, mode: 'manual',
+          indices: [
+            { key: '1-5', label: '1 a 5 protocolos', points: -10 },
+            { key: '6-10', label: '6 a 10 protocolos', points: -22 },
+            { key: '11-20', label: '11 a 20 protocolos', points: -35 },
+            { key: '21+', label: '21+ protocolos', points: -50 },
+          ],
+        },
+      },
+    }
+    const m = mergeEngineConfig(DEFAULT_RELATIONSHIP_CONFIG, salvo as never)
+    const keys = m.indicators.protocolCount.indices.map((i) => i.key)
+    expect(keys).toEqual(['0-3', '4-8', '9-15', '16-25', '26+'])
+    expect(m.indicators.protocolCount.indices.map((i) => i.points)).toEqual([0, -10, -20, -25, -30])
+  })
+
+  it('faixa fixa mantém a nota ajustada quando a chave continua', () => {
+    const salvo = {
+      indicators: {
+        protocolCount: {
+          key: 'protocolCount', label: 'Qtd. de Protocolos', dynamic: false, mode: 'manual',
+          indices: [{ key: '4-8', label: '4 a 8 protocolos', points: -12 }],
+        },
+      },
+    }
+    const m = mergeEngineConfig(DEFAULT_RELATIONSHIP_CONFIG, salvo as never)
+    expect(m.indicators.protocolCount.indices.find((i) => i.key === '4-8')!.points).toBe(-12)
+  })
+  it('índice travado por regra (locked) ignora o ponto salvo — chuva na Instalação', () => {
+    const salvo = { indicators: { improdutive: { mode: 'manual', indices: [
+      { key: 'INST.004', label: 'x', points: -5 }, { key: 'INST.017', label: 'x', points: -7 },
+    ] } } }
+    const m = mergeEngineConfig(DEFAULT_INSTALLATION_CONFIG, salvo as never)
+    const idx = m.indicators.improdutive.indices
+    expect(idx.find((i) => i.key === 'INST.004')!.points).toBe(0)
+    expect(idx.find((i) => i.key === 'INST.004')!.locked).toBeTruthy()
+    expect(idx.find((i) => i.key === 'INST.017')!.points).toBe(-7)
   })
 })

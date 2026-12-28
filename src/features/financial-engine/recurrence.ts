@@ -83,3 +83,24 @@ export function recurrenceKeyOf(
   const escada = recorrente ? escadas.recorrente : escadas.eventual
   return { ...r, key: `${recorrente ? 'rc' : 'ev'}:${rungOf(escada, r.meses).key}` }
 }
+
+/**
+ * Regra de 26/12/2026 (FIN-01): conta EVENTOS (um por fatura). Recorrente =
+ * eventos em meses seguidos; a faixa recorrente vem da maior sequência de
+ * meses seguidos, a eventual do número de eventos.
+ *
+ * @param mesesComEvento 'YYYY-MM' de cada evento (pode repetir)
+ * @param eventos número de eventos (faturas) na janela
+ */
+export function eventKeyOf(
+  mesesComEvento: string[] | null | undefined,
+  eventos: number,
+  escadas: { eventual: Degrau[]; recorrente: Degrau[] },
+): RecurrenceResult & { eventos: number } {
+  const r = classifyRecurrence(mesesComEvento)
+  if (r.kind === 'nunca' || !eventos) return { ...r, kind: 'nunca', key: 'nunca', eventos: 0 }
+  if (r.kind === 'recorrente') {
+    return { ...r, eventos, key: `rc:${rungOf(escadas.recorrente, r.maiorSequencia).key}` }
+  }
+  return { ...r, eventos, key: `ev:${rungOf(escadas.eventual, eventos).key}` }
+}

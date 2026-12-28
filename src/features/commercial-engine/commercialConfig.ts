@@ -16,6 +16,32 @@ export const COMMERCIAL_INDICATOR_ORDER: CommercialIndicatorKey[] = [
 export const HOOD_SEP = ' · '
 export const hoodKey = (city: string | null | undefined, neighborhood: string | null | undefined) =>
   `${(city || '').trim() || 'Não informado'}${HOOD_SEP}${(neighborhood || '').trim() || '(s/ bairro)'}`
+// ─── D6-3 (decidido em 25/12/2026): amostra mínima de Cidade e Bairro ─────
+// Cidade ou bairro com menos de MIN_AREA_CLIENTS clientes ativos (titulares
+// distintos) não é avaliado: não pontua, mesmo que tenha nota no Configurar, e
+// a Pontuação Sugerida não sugere nota para ele. Conta-se sobre a base ativa
+// inteira, não sobre o recorte de filtros da tela, para a nota não mudar com
+// o filtro. Substitui a proposta de teto conjunto de ±15 do D6.
+export const MIN_AREA_CLIENTS = 100
+export interface AreaEligibility { cities: Set<string>; hoods: Set<string> }
+// Titular = personId (people.id); clientId no snapshot é o nº do contrato.
+export const titularOf = (c: { clientId: string | number; personId?: string | number | null }) => String(c.personId ?? c.clientId)
+export function areaEligibility(clients: { clientId: string | number; personId?: string | number | null; city?: string | null; neighborhood?: string | null }[]): AreaEligibility {
+  const porCidade = new Map<string, Set<string>>()
+  const porBairro = new Map<string, Set<string>>()
+  const add = (m: Map<string, Set<string>>, k: string, id: string) => {
+    let s = m.get(k)
+    if (!s) { s = new Set(); m.set(k, s) }
+    s.add(id)
+  }
+  for (const c of clients) {
+    const id = titularOf(c)
+    if (c.city) add(porCidade, c.city, id)
+    if (c.neighborhood) add(porBairro, hoodKey(c.city, c.neighborhood), id)
+  }
+  const elegiveis = (m: Map<string, Set<string>>) => new Set([...m].filter(([, s]) => s.size >= MIN_AREA_CLIENTS).map(([k]) => k))
+  return { cities: elegiveis(porCidade), hoods: elegiveis(porBairro) }
+}
 export const cityOfHoodKey = (key: string) => {
   const i = key.indexOf(HOOD_SEP)
   return i < 0 ? '' : key.slice(0, i)
@@ -92,17 +118,36 @@ export function sellerTenureBucket(months: number): { key: string; label: string
   return { key: r.key, label: r.label }
 }
 
-// Faixas fixas de tempo de contrato (em meses). defaultPoints: gradiente de risco
-// inicial (contrato novo = mais churn) — apenas ponto de partida, ajustável no modal.
+// Faixas fixas de tempo de contrato, MÊS A MÊS até 36+ (COM-02, PMO 25/12/2026).
+// O mês é o de vida do contrato em meses completos desde a criação (o "LF" do
+// estudo de Lifetime do D6): 0 a 1 mês = LF 0, 1 a 2 meses = LF 1 ... 36+.
+// defaultPoints = sugestão para a PMO revisar, tirada do estudo de Lifetime
+// (risco mensal de cancelar por fase de vida, coorte 2022–2023, D6 Comercial):
+// LF 0–1 risco baixo (0); pico no LF 2–3 (−20); cai até o LF 10; volta a subir
+// na renovação (LF 11–12, −10); estável e protetor depois de 23 meses.
+// Chaves novas (lf0 … lf36+): a nota gravada na régua antiga (0-3m, 3-6m…) não
+// cai nas faixas novas — o merge descarta faixa fixa que saiu do código.
+const LF_STUDY_POINTS = (lf: number): number =>
+  lf <= 1 ? 0
+    : lf <= 3 ? -20
+    : lf === 4 ? -15
+    : lf <= 6 ? -10
+    : lf <= 10 ? -5
+    : lf <= 12 ? -10
+    : lf <= 16 ? -5
+    : lf <= 22 ? 0
+    : lf <= 29 ? 4
+    : lf <= 35 ? 7
+    : 8
+export const CONTRACT_AGE_MAX_MONTH = 36
 export const CONTRACT_AGE_RANGES: { key: string; label: string; maxMonths: number; defaultPoints: number }[] = [
-  { key: '0-3m',  label: '0 a 3 meses',   maxMonths: 3,        defaultPoints: -45 },
-  { key: '3-6m',  label: '3 a 6 meses',   maxMonths: 6,        defaultPoints: -32 },
-  { key: '6-9m',  label: '6 a 9 meses',   maxMonths: 9,        defaultPoints: -22 },
-  { key: '9-12m', label: '9 a 12 meses',  maxMonths: 12,       defaultPoints: -14 },
-  { key: '1-2y',  label: '1 a 2 anos',    maxMonths: 24,       defaultPoints: -6 },
-  { key: '2-3y',  label: '2 a 3 anos',    maxMonths: 36,       defaultPoints: 0 },
-  { key: '3-5y',  label: '3 a 5 anos',    maxMonths: 60,       defaultPoints: 4 },
-  { key: '5y+',   label: '5+ anos',       maxMonths: Infinity, defaultPoints: 6 },
+  ...Array.from({ length: CONTRACT_AGE_MAX_MONTH }, (_, m) => ({
+    key: `lf${m}`,
+    label: m === 0 ? '0 a 1 mês' : `${m} a ${m + 1} meses`,
+    maxMonths: m + 1,
+    defaultPoints: LF_STUDY_POINTS(m),
+  })),
+  { key: `lf${CONTRACT_AGE_MAX_MONTH}+`, label: `${CONTRACT_AGE_MAX_MONTH} meses ou mais`, maxMonths: Infinity, defaultPoints: LF_STUDY_POINTS(CONTRACT_AGE_MAX_MONTH) },
 ]
 
 // Retorna a faixa de tempo de contrato para uma quantidade de meses
@@ -133,18 +178,18 @@ export const DEFAULT_COMMERCIAL_CONFIG: CommercialEngineConfig = {
     },
     contractAge: {
       key: 'contractAge', label: 'Tempo de Contrato', dynamic: false, mode: 'manual',
-      description: 'Pontuação por faixa de tempo desde a criação do contrato.',
+      description: 'Pontuação por mês de vida do contrato (meses completos desde a criação), de 0 a 1 mês até 36 meses ou mais. Pontos padrão = sugestão do estudo de Lifetime (D6); a PMO revisa.',
       indices: CONTRACT_AGE_RANGES.map((r) => ({ key: r.key, label: r.label, points: r.defaultPoints })),
       query: "SELECT c.created FROM contracts c WHERE c.id = :contractId;",
     },
     city: {
       key: 'city', label: 'Cidade', dynamic: true, mode: 'manual', indices: [],
-      description: 'Pontuação por cidade do cliente.',
+      description: 'Pontuação por cidade do contrato (endereço da conexão). Cidade com menos de 100 clientes ativos não é avaliada (D6-3).',
       query: 'SELECT ac.city, count(*) FROM authentication_contracts ac GROUP BY ac.city;',
     },
     neighborhood: {
       key: 'neighborhood', label: 'Bairro', dynamic: true, mode: 'manual', indices: [],
-      description: 'Pontuação por bairro do cliente. Cada bairro vale por cidade ("Cidade · Bairro"): bairros com o mesmo nome em cidades diferentes têm nota própria.',
+      description: 'Pontuação por bairro do cliente. Cada bairro vale por cidade ("Cidade · Bairro"): bairros com o mesmo nome em cidades diferentes têm nota própria. Bairro com menos de 100 clientes ativos não é avaliado (D6-3).',
       query: "SELECT ac.city || ' · ' || ac.neighborhood, count(*) FROM authentication_contracts ac GROUP BY 1;",
     },
     clientAge: {

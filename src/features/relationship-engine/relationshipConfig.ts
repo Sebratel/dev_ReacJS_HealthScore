@@ -15,12 +15,16 @@ export function bucketByMax(value: number, ranges: Range[]): { key: string; labe
   return { key: r.key, label: r.label }
 }
 
-// Qtd. de protocolos abertos (mais = pior)
+// Qtd. de protocolos abertos no período (mais = pior). Régua da PMO de
+// 24/12/2026: soma dos protocolos abertos, 0 a 3 sem desconto. As chaves são
+// novas de propósito: a nota gravada na régua antiga (1-5, 6-10, 11-20, 21+)
+// não pode cair por cima das faixas novas.
 export const PROTOCOL_RANGES: Range[] = [
-  { key: '1-5', label: '1 a 5 protocolos', max: 5, defaultPoints: -10 },
-  { key: '6-10', label: '6 a 10 protocolos', max: 10, defaultPoints: -22 },
-  { key: '11-20', label: '11 a 20 protocolos', max: 20, defaultPoints: -35 },
-  { key: '21+', label: '21+ protocolos', max: Infinity, defaultPoints: -50 },
+  { key: '0-3', label: '0 a 3 protocolos', max: 3, defaultPoints: 0 },
+  { key: '4-8', label: '4 a 8 protocolos', max: 8, defaultPoints: -10 },
+  { key: '9-15', label: '9 a 15 protocolos', max: 15, defaultPoints: -20 },
+  { key: '16-25', label: '16 a 25 protocolos', max: 25, defaultPoints: -25 },
+  { key: '26+', label: 'Mais de 25 protocolos', max: Infinity, defaultPoints: -30 },
 ]
 
 // Recorrência venda → abertura (média em dias). Quanto MAIS CEDO abre, pior.
@@ -43,13 +47,16 @@ export const CANCEL_RANGES: Range[] = [
 
 // Satisfação via SLA — atraso médio (conclusion_date − responsible_final_date) em horas.
 // No prazo conta 0; protocolo ainda aberto também conta 0 (conclusão vazia). Mais atraso = pior.
+// Pontos da PMO de 24/12/2026 (antes: +5, 0, −10, −20, −30, −45). As faixas
+// não mudaram, então as chaves ficam: quem já gravou pontos no Configurar
+// continua com os gravados até aplicar os novos lá.
 export const SLA_SATISFACTION_RANGES: Range[] = [
-  { key: '0h', label: 'No prazo', max: 0, defaultPoints: 5 },
-  { key: '<=1h', label: 'Atraso ≤ 1h', max: 1, defaultPoints: 0 },
+  { key: '0h', label: 'No prazo', max: 0, defaultPoints: 0 },
+  { key: '<=1h', label: 'Atraso ≤ 1h', max: 1, defaultPoints: -5 },
   { key: '1-2h', label: 'Atraso 1 a 2h', max: 2, defaultPoints: -10 },
-  { key: '2-6h', label: 'Atraso 2 a 6h', max: 6, defaultPoints: -20 },
-  { key: '6-24h', label: 'Atraso 6 a 24h', max: 24, defaultPoints: -30 },
-  { key: '24h+', label: 'Atraso 24h+', max: Infinity, defaultPoints: -45 },
+  { key: '2-6h', label: 'Atraso 2 a 6h', max: 6, defaultPoints: -15 },
+  { key: '6-24h', label: 'Atraso 6 a 24h', max: 24, defaultPoints: -20 },
+  { key: '24h+', label: 'Atraso 24h+', max: Infinity, defaultPoints: -25 },
 ]
 
 const rangeIndices = (rs: Range[]) => rs.map((r) => ({ key: r.key, label: r.label, points: r.defaultPoints }))
@@ -58,7 +65,7 @@ export const DEFAULT_RELATIONSHIP_CONFIG: RelationshipEngineConfig = {
   indicators: {
     protocolCount: {
       key: 'protocolCount', label: 'Qtd. de Protocolos', dynamic: false, mode: 'manual',
-      description: 'Pontuação por faixa de protocolos de relacionamento abertos por contrato.',
+      description: 'Pontuação pela soma dos protocolos de relacionamento abertos pelo contrato na janela móvel (12 meses fechados mais o mês corrente, até a carga): 0 a 3 não desconta. Contam só os tipos do escopo do módulo (código fora de ATV e MNT). Contam de qualquer equipe; só o código MDP com Suporte ou COR, sem agenda de campo, vai para o módulo Suporte.',
       indices: rangeIndices(PROTOCOL_RANGES),
       query: 'SELECT count(distinct a.id) FROM assignments a ... (NOT ATV/MNT);',
     },

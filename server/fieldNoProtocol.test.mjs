@@ -23,16 +23,16 @@ describe('contrato sem protocolo no escopo', () => {
     expect(pts(r, 'avgSla')).toBe(0)
     expect(r.indicators.find((i) => i.key === 'avgSla').value).toContain('sem protocolo')
   })
-  it('só improdutiva da empresa em protocolo cancelado: 100 − 10 = 90', () => {
+  it('só improdutiva da empresa em protocolo cancelado: 100 − 5 = 95', () => {
     const r = s({ ...base, improdCodes: { 'MAN.001': 1 } })
-    expect(pts(r, 'improdutive')).toBe(-10)
+    expect(pts(r, 'improdutive')).toBe(-5)
     expect(pts(r, 'slaOverdue')).toBe(0)
     expect(pts(r, 'avgSla')).toBe(0)
-    expect(r.healthScore).toBe(90)
+    expect(r.healthScore).toBe(95)
   })
   it('com protocolo, SLA e média continuam pontuando', () => {
     const r = s({ ...base, protocolCount: 1, avgSlaDays: 0.5, improdCodes: { 'MAN.001': 1 } })
-    expect(pts(r, 'slaOverdue')).toBe(5)
-    expect(pts(r, 'avgSla')).toBe(5)
+    expect(pts(r, 'slaOverdue')).toBe(0) // nenhum atraso = 0 (PMO, 26/12/2026)
+    expect(r.indicators.find((i) => i.key === 'avgSla').value).toBe('12 h') // 0,5 dia = 12 h, lido (0 ponto desde 27/12/2026)
   })
 })

@@ -5,7 +5,7 @@ import type {
 } from '@/types'
 import {
   DEFAULT_INSTALLATION_CONFIG, INSTALL_INDICATOR_ORDER, bucketByMax,
-  SLA_OVERDUE_RANGES, SALE_TO_REGISTER_RANGES, BKO_TIME_RANGES, DELIVERY_TIME_RANGES,
+  SALE_TO_REGISTER_RANGES, BKO_TIME_RANGES, DELIVERY_TIME_RANGES, slaBucketKey,
 } from './installationConfig'
 import { scoreToHealthClass } from '@/utils/health'
 import { scoreImprodutives, fmtImprodCodes } from '@/utils/improdutive'
@@ -57,12 +57,27 @@ function scoreClient(c: RealClient, config: InstallationEngineConfig) {
       if (imp.total) { byKey.improdutive = imp.total; v += imp.total }
     }
   }
+  // Reagendamentos sem improdutiva (PMO, 26/12/2026): −1 por protocolo.
+  {
+    const indicator = ind.reschedule
+    const n = c.installReagProtocols ?? 0
+    if (indicator && indicator.mode === 'manual' && n > 0) {
+      const per = indicator.indices.find((i) => i.key === 'protocolo')?.points ?? 0
+      if (per) {
+        factors.push({ label: `Reagendamentos sem improdutiva: ${n} protocolo${n > 1 ? 's' : ''} × ${per}`, points: per * n, impact: per > 0 ? 'positive' : 'negative' })
+        byKey.reschedule = per * n
+        v += per * n
+      }
+    }
+  }
   // M8/M12: trechos da jornada da 1ª instalação. Sem valor (null) = neutro.
   const j = c.installJourney
   if (j?.saleHours != null) range('saleToRegister', bucketByMax(j.saleHours, SALE_TO_REGISTER_RANGES).key, 'Venda→cadastro')
   if (j?.bkoHours != null) range('bkoTime', bucketByMax(j.bkoHours, BKO_TIME_RANGES).key, 'Cadastro→agendamento')
   if (j?.installHours != null) range('deliveryTime', bucketByMax(j.installHours, DELIVERY_TIME_RANGES).key, 'Agendamento→instalação')
-  range('slaOverdue', bucketByMax(c.installSlaLateCount, SLA_OVERDUE_RANGES).key, 'SLA atrasado')
+  // SLA: sem atraso e 1ª instalação antecipada (dia ou turno antes do 1º agendamento) = +10.
+  // Sem protocolo no escopo (contrato só com improdutiva), o SLA fica sem leitura, como na Manutenção.
+  if (c.installProtocols > 0) range('slaOverdue', slaBucketKey(c.installSlaLateCount, c.installJourney?.early), 'SLA')
   multi('technician', c.installTechnicians, 'Técnico')
 
   const healthScore = clamp(v)
@@ -85,11 +100,12 @@ export function buildEngineScores(clients: RealClient[], config: InstallationEng
     const j = c.installJourney
     const realValue: Record<InstallationIndicatorKey, string> = {
       scheduleCount: `${c.installScheduleCount} (informativo)`,
+      reschedule: c.installReagProtocols ? `${c.installReagProtocols} protocolo${c.installReagProtocols > 1 ? 's' : ''} com mais reagendamentos que improdutivas` : '—',
       improdutive: fmtImprodCodes(c.installImprodCodes),
       saleToRegister: !j ? '— (sem 1ª instalação no período)' : fmtJourneyHours(j.saleHours, 'úteis', j.saleNote),
       bkoTime: !j ? '— (sem 1ª instalação no período)' : fmtJourneyHours(j.bkoHours, 'úteis', j.bkoHours === null ? 'sem agendamento' : j.oldContract ? 'contrato antigo: desde a abertura do protocolo' : null),
       deliveryTime: !j ? '— (sem 1ª instalação no período)' : fmtJourneyHours(j.installHours, 'corridas', j.installNote),
-      slaOverdue: `${c.installSlaLateCount}`,
+      slaOverdue: c.installProtocols === 0 ? '— (sem protocolo no período)' : !c.installSlaLateCount && j?.early ? '0 (antecipado)' : `${c.installSlaLateCount}`,
       technician: c.installTechnicians.length ? c.installTechnicians.join(', ') : '—',
     }
     const indicators = INSTALL_INDICATOR_ORDER.filter((k) => config.indicators[k]).map((key) => ({

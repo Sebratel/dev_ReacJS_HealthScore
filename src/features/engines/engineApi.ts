@@ -17,6 +17,8 @@ export interface EngineFetchParams extends Partial<SegmentationFilters> {
   contract?: string
   city?: string
   classification?: string
+  /** Só no Suporte: recorte por equipe ('suporte' | 'cor'). */
+  team?: string
   // Ordenação por qualquer campo do score (cabeçalhos clicáveis). Ausente →
   // padrão do servidor (healthScore asc, pior primeiro).
   sortKey?: string

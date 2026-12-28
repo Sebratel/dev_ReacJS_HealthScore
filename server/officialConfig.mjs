@@ -13,6 +13,7 @@
 //
 //   OFFICIAL_CONFIG_PATH  caminho do JSON (default data/official-config.json).
 // ─────────────────────────────────────────────────────────────────────────
+import { DEFAULT_MODULE_WEIGHTS, MODULE_KEYS, validateWeights } from '../src/utils/moduleWeights.ts'
 import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -161,6 +162,28 @@ export function setOfficialThresholds(thresholds, updatedBy = 'desconhecido') {
     thresholds,
     updatedAt: new Date().toISOString(),
     updatedBy: { ...(cur.updatedBy || {}), thresholds: updatedBy },
+  }
+  writeAll(next)
+  return next
+}
+
+// Grava os PESOS DOS MÓDULOS na nota geral, guardando quem mudou e o que valia
+// antes (as notas mudam sem o cliente ter mudado).
+export function setOfficialModuleWeights(weights, updatedBy = 'desconhecido') {
+  const erro = validateWeights(weights)
+  if (erro) throw new Error(erro)
+  const moduleWeights = Object.fromEntries(MODULE_KEYS.map((k) => [k, weights[k]]))
+  const cur = getOfficialConfig() || {}
+  const at = new Date().toISOString()
+  const next = {
+    ...cur,
+    moduleWeights,
+    moduleWeightsHistory: [
+      ...(cur.moduleWeightsHistory || []),
+      { at, by: updatedBy, previous: cur.moduleWeights ?? DEFAULT_MODULE_WEIGHTS, weights: moduleWeights },
+    ],
+    updatedAt: at,
+    updatedBy: { ...(cur.updatedBy || {}), moduleWeights: updatedBy },
   }
   writeAll(next)
   return next

@@ -63,8 +63,9 @@ describe('escopo da Manutenção (M1)', () => {
 })
 
 // 23/12/2026: na Instalação a telefonia passou a contar; tipo
-// corporativo só quando agendado no campo.
-import { INST_PHONE_CODES } from '../scripts/queries/registry.mjs'
+// corporativo só quando agendado no campo ou, desde 27/12/2026 (P22), com
+// patrimônio alocado. A retirada corporativa (181) fica fora.
+import { INST_PHONE_CODES, INST_EXCLUDED_CODES } from '../scripts/queries/registry.mjs'
 describe('escopo da Instalação (10/12/2026)', () => {
   it('telefonia: os três tipos ATV', () => {
     expect(INST_PHONE_CODES).toEqual(['ATV.CLN.TEC.011', 'ATV.CLN.TEC.013', 'ATV.CLN.TEC.024'])
@@ -75,8 +76,13 @@ describe('escopo da Instalação (10/12/2026)', () => {
       expect(sql).toContain("btrim(it.code) = any(array['ATV.CLN.TEC.011', 'ATV.CLN.TEC.013', 'ATV.CLN.TEC.024'])")
       expect(sql).toContain("not (it.code ilike '%CORP%' or it.title ilike '%CORP%' or it.code like 'ATV.EMP%')")
       expect(sql).toContain('exists (select 1 from service_desk_slots sx where sx.pre_reserved_assignment_id = a.id)')
+      expect(sql).toContain('or exists (select 1 from patrimony_packing_lists ppx join patrimony_packing_list_items plx on plx.patrimony_packing_list_id = ppx.id where ppx.assignment_id = a.id)')
+      expect(sql).toContain("btrim(it.code) <> all(array['ATV.CLN.TEC.181'])")
     })
   }
+  it('retirada corporativa (181) fora da Instalação', () => {
+    expect(INST_EXCLUDED_CODES).toEqual(['ATV.CLN.TEC.181'])
+  })
 })
 
 // Item M10: protocolo cancelado (incident_status_id = 8) fica fora da Manutenção.

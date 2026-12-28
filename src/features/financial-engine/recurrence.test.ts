@@ -6,7 +6,7 @@
 // só o padrão separa, e é ele que estes testes travam.
 // ─────────────────────────────────────────────────────────────────────────
 import { describe, it, expect } from 'vitest'
-import { classifyRecurrence, recurrenceKeyOf, rungOf } from './recurrence'
+import { classifyRecurrence, recurrenceKeyOf, rungOf, eventKeyOf } from './recurrence'
 import {
   TRUST_EVENTUAL, TRUST_RECORRENTE, RENEG_EVENTUAL, RENEG_RECORRENTE,
 } from './financialConfig'
@@ -67,27 +67,37 @@ describe('classifyRecurrence', () => {
   })
 })
 
-describe('o caso que a planilha não resolvia sozinha', () => {
-  it('4 meses espalhados e 4 meses seguidos dão notas MUITO diferentes', () => {
-    const espalhado = recurrenceKeyOf(['2026-01', '2026-04', '2026-07', '2026-10'], RENEG)
-    const seguido = recurrenceKeyOf(['2026-01', '2026-02', '2026-03', '2026-04'], RENEG)
-
-    expect(espalhado.kind).toBe('eventual')
-    expect(seguido.kind).toBe('recorrente')
-
-    const pts = (k: string | null, kind: string) =>
-      (kind === 'recorrente' ? RENEG_RECORRENTE : RENEG_EVENTUAL)
-        .find((d) => `${kind === 'recorrente' ? 'rc' : 'ev'}:${d.key}` === k)!.defaultPoints
-
-    expect(pts(espalhado.key, 'eventual')).toBe(-25)
-    expect(pts(seguido.key, 'recorrente')).toBe(-50)
+describe('regra de 26/12/2026 (FIN-01): eventos por fatura', () => {
+  it('renegociação: 2 espalhadas × 2 em meses seguidos', () => {
+    const espalhado = eventKeyOf(['2026-02', '2026-06'], 2, RENEG)
+    const seguido = eventKeyOf(['2026-02', '2026-03'], 2, RENEG)
+    expect(espalhado.key).toBe('ev:n2')   // −3
+    expect(seguido.key).toBe('rc:m2')     // −15
   })
 
-  it('o exemplo do Financeiro: 2 renegociações, espalhadas × seguidas', () => {
-    const espalhado = recurrenceKeyOf(['2026-02', '2026-06'], RENEG)
-    const seguido = recurrenceKeyOf(['2026-02', '2026-03'], RENEG)
-    expect(espalhado.key).toBe('ev:ev2')   // −15
-    expect(seguido.key).toBe('rc:rc2')     // −40
+  it('eventual pelo NÚMERO de eventos (duas faturas no mesmo mês = 2)', () => {
+    expect(eventKeyOf(['2026-05'], 2, TRUST).key).toBe('ev:t2')
+    expect(eventKeyOf(['2026-01', '2026-04', '2026-07', '2026-10', '2026-12'], 5, TRUST).key).toBe('ev:t5p')
+  })
+
+  it('recorrente pela MAIOR sequência de meses seguidos', () => {
+    expect(eventKeyOf(['2026-01', '2026-02', '2026-03'], 3, TRUST).key).toBe('rc:r3_5')
+    expect(eventKeyOf(['2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-06'], 6, TRUST).key).toBe('rc:r6_8')
+    const doze = Array.from({ length: 12 }, (_, i) => `2026-${String(i + 1).padStart(2, '0')}`)
+    expect(eventKeyOf(doze, 12, TRUST).key).toBe('rc:r12p')
+    expect(eventKeyOf(['2026-01', '2026-02', '2026-03', '2026-04'], 4, RENEG).key).toBe('rc:m4p')
+  })
+
+  it('nenhum evento é "nunca"', () => {
+    expect(eventKeyOf([], 0, TRUST).key).toBe('nunca')
+    expect(eventKeyOf(null, 0, RENEG).key).toBe('nunca')
+  })
+
+  it('pontos da tabela da PMO', () => {
+    expect(TRUST_EVENTUAL.map((d) => d.defaultPoints)).toEqual([-5, -10, -15, -20, -25])
+    expect(TRUST_RECORRENTE.map((d) => d.defaultPoints)).toEqual([-5, -10, -15, -20, -25])
+    expect(RENEG_EVENTUAL.map((d) => d.defaultPoints)).toEqual([-1, -3, -5, -10])
+    expect(RENEG_RECORRENTE.map((d) => d.defaultPoints)).toEqual([-15, -20, -25])
   })
 })
 
@@ -97,23 +107,26 @@ describe('escadas', () => {
     expect(r.key).toBe('nunca')
   })
 
-  it('o degrau sobe com os meses e nunca afrouxa', () => {
+  it('o degrau sobe e nunca afrouxa', () => {
     for (const escada of [TRUST_EVENTUAL, TRUST_RECORRENTE, RENEG_EVENTUAL, RENEG_RECORRENTE]) {
       for (let m = 2; m <= 20; m++) {
         expect(
           rungOf(escada, m).defaultPoints,
-          `mês ${m} pontua melhor que ${m - 1}`,
+          `degrau ${m} pontua melhor que ${m - 1}`,
         ).toBeLessThanOrEqual(rungOf(escada, m - 1).defaultPoints)
       }
     }
   })
 
-  it('recorrente é sempre pior que eventual com os mesmos meses', () => {
+  it('renegociação: recorrente é sempre pior que eventual com a mesma contagem', () => {
     for (let m = 2; m <= 15; m++) {
       expect(rungOf(RENEG_RECORRENTE, m).defaultPoints)
         .toBeLessThan(rungOf(RENEG_EVENTUAL, m).defaultPoints)
-      expect(rungOf(TRUST_RECORRENTE, m).defaultPoints)
-        .toBeLessThan(rungOf(TRUST_EVENTUAL, m).defaultPoints)
     }
+  })
+
+  it('confiança (tabela da PMO): recorrente NÃO é mais pesado que eventual — registrado para revisão', () => {
+    // 2 desbloqueios em meses seguidos (−5) pesam menos que 2 espalhados (−10).
+    expect(rungOf(TRUST_RECORRENTE, 2).defaultPoints).toBeGreaterThan(rungOf(TRUST_EVENTUAL, 2).defaultPoints)
   })
 })

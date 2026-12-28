@@ -5,7 +5,7 @@ import type {
 } from '@/types'
 import {
   DEFAULT_NETWORK_CONFIG, NET_INDICATOR_ORDER, bucketByMax,
-  MASSIVE_RANGES, OFFLINE_RANGES, OVERAGE_RANGES,
+  massiveEventKey, OFFLINE_RANGES, OVERAGE_RANGES,
 } from './networkConfig'
 import { scoreToHealthClass } from '@/utils/health'
 const clamp = (v: number, min = 0, max = 100) => Math.min(max, Math.max(min, Math.round(v)))
@@ -29,7 +29,9 @@ function scoreClient(c: RealClient, config: NetworkEngineConfig) {
     }
   }
 
-  apply('massiveCount', bucketByMax(c.netMassiveCount, MASSIVE_RANGES).key, 'Massivas')
+  // Eventos de massiva: pior linha da tabela, com os pontos da config em vigor.
+  const evPoints = (k: string) => ind.massiveCount?.indices.find((i) => i.key === k)?.points ?? 0
+  apply('massiveCount', massiveEventKey(c.netMassiveMonths, evPoints), 'Massivas')
   apply('avgOffline', bucketByMax(c.netAvgOfflineMin, OFFLINE_RANGES).key, 'Offline')
   apply('slaOverage', bucketByMax(c.netAvgOverageMin, OVERAGE_RANGES).key, 'Atraso SLA')
   // Infraestrutura — categóricos dinâmicos (chave = próprio valor real).
@@ -53,6 +55,21 @@ function scoreClient(c: RealClient, config: NetworkEngineConfig) {
   }
 }
 
+// Valor exibido: total de 12 meses e os meses com massiva (mais recente primeiro).
+const MES = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez']
+function massiveValue(c: RealClient): string {
+  const months = c.netMassiveMonths ?? []
+  if (!c.netMassiveCount) return '0 em 12 meses'
+  const [y, m] = (c.netMassiveRefYm || new Date().toISOString().slice(0, 7)).split('-').map(Number)
+  const parts: string[] = []
+  months.forEach((n, i) => {
+    if (!n) return
+    const t = y * 12 + (m - 1) - i
+    parts.push(`${MES[t % 12]}/${String(Math.floor(t / 12)).slice(2)}: ${n}`)
+  })
+  return `${c.netMassiveCount} em 12 meses (${parts.join(' · ')})`
+}
+
 const fmtMin = (m: number) => (m >= 60 ? `${(m / 60).toFixed(1)} h` : `${Math.round(m)} min`)
 
 export function buildEngineScores(clients: RealClient[], config: NetworkEngineConfig): NetworkEngineScore[] {
@@ -60,7 +77,7 @@ export function buildEngineScores(clients: RealClient[], config: NetworkEngineCo
   return clients.map((c) => {
     const s = scoreClient(c, config)
     const realValue: Record<NetworkIndicatorKey, string> = {
-      massiveCount: `${c.netMassiveCount}`,
+      massiveCount: massiveValue(c),
       avgOffline: fmtMin(c.netAvgOfflineMin),
       slaOverage: fmtMin(c.netAvgOverageMin),
       site: c.netSite || '—',

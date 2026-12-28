@@ -48,6 +48,8 @@ export interface RankedClient {
 export interface DashboardResponse {
   summaries: DashboardSummary[]
   globalHealth: number
+  /** Pesos (%) usados na nota geral e no ranking. */
+  moduleWeights: Record<string, number>
   ranking: {
     total: number
     criticalCount: number

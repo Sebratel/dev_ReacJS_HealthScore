@@ -12,6 +12,7 @@ import { QueriesPanel } from './queries/QueriesPanel'
 import { IndicatorNamesTab } from './IndicatorNamesTab'
 import { AccessPanel } from './AccessPanel'
 import { AiProviderPanel } from './AiProviderPanel'
+import { ModuleWeightsCard } from './ModuleWeightsCard'
 import { useRole } from '@/features/auth/access'
 
 // Chaves editáveis (limite inferior de cada faixa), de cima para baixo.
@@ -77,7 +78,7 @@ export default function SettingsPage() {
         ))}
       </div>
 
-      {active === 'health' ? <HealthThresholdsTab />
+      {active === 'health' ? <><HealthThresholdsTab /><ModuleWeightsCard /></>
         : active === 'names' ? <IndicatorNamesTab />
         : active === 'queries' ? <QueriesPanel />
         : active === 'ia' ? <AiProviderPanel />

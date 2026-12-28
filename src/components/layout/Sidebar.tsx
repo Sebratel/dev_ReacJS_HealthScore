@@ -1,7 +1,7 @@
 import { NavLink, useLocation } from 'react-router-dom'
 import {
   LayoutDashboard, Wifi, Wrench, Brain, ChevronLeft, ChevronRight, Zap,
-  DollarSign, Briefcase, Network, PackageOpen, MessageSquare, UserMinus, Truck, AlarmClock, ClipboardList, Moon,
+  DollarSign, Briefcase, Network, PackageOpen, MessageSquare, UserMinus, Truck, AlarmClock, ClipboardList, Moon, ListChecks, Headset,
 } from 'lucide-react'
 import { useAppStore } from '@/store/appStore'
 import { realTotals, realMeta } from '@/data/realClients'
@@ -16,9 +16,11 @@ const NAV_ITEMS = [
   { path: '/manutencao',            icon: Wrench,          label: 'Manutenção',      sublabel: 'Atendimento a campo' },
   { path: '/engine-instalacao',     icon: PackageOpen,     label: 'Instalação',      sublabel: 'Qualidade de instalação' },
   { path: '/engine-relacionamento', icon: MessageSquare,   label: 'Relacionamento',  sublabel: 'NPS · Sentimento' },
+  { path: '/engine-suporte',        icon: Headset,         label: 'Suporte',         sublabel: 'Acionamentos remotos' },
   { path: '/perfis-cancelados',     icon: UserMinus,       label: 'Cancelados',      sublabel: 'Pontuação sugerida (IA)' },
   { path: '/previsao-cancelamento', icon: AlarmClock,      label: 'Previsão',        sublabel: 'Prazo de cancelamento' },
   { path: '/planos-acao',           icon: ClipboardList,   label: 'Planos de Ação',  sublabel: 'IA propõe, gestor decide' },
+  { path: '/excecoes',              icon: ListChecks,      label: 'Exceções',        sublabel: 'Falhas de processo' },
   { path: '/retiradas',             icon: Truck,           label: 'Retiradas',       sublabel: 'Equipamentos e motoboys' },
   { path: '/ia',                    icon: Brain,           label: 'IA Preditiva',    sublabel: 'Previsões' },
   // Configurações fica só no ícone de engrenagem da TopBar (não no menu).
@@ -82,7 +84,7 @@ export function Sidebar() {
           </div>
           <div className="mt-1 flex items-center gap-1">
             <Zap size={9} className="text-primary-strong" />
-            <span className="text-[10px] text-primary-strong font-mono">{realTotals.contracts.toLocaleString('pt-BR')} contratos · 7 módulos</span>
+            <span className="text-[10px] text-primary-strong font-mono">{realTotals.contracts.toLocaleString('pt-BR')} contratos · 8 módulos</span>
           </div>
           {/* A cadência precisa estar escrita. "Monitoramento ativo" com ponto
               pulsando é lido como tempo real, e aí um cancelamento de hoje de

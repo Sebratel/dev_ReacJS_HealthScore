@@ -14,6 +14,7 @@ import { DEFAULT_NETWORK_CONFIG } from '../src/features/network-engine/networkCo
 import { DEFAULT_FIELD_CONFIG } from '../src/features/field-engine/fieldConfig.ts'
 import { DEFAULT_INSTALLATION_CONFIG } from '../src/features/installation-engine/installationConfig.ts'
 import { DEFAULT_RELATIONSHIP_CONFIG } from '../src/features/relationship-engine/relationshipConfig.ts'
+import { DEFAULT_SUPPORT_CONFIG } from '../src/features/support-engine/supportConfig.ts'
 import { mergeEngineConfig } from '../src/utils/mergeEngineConfig.ts'
 
 export const DEFAULT_ENGINE_CONFIGS = {
@@ -24,6 +25,7 @@ export const DEFAULT_ENGINE_CONFIGS = {
   field: DEFAULT_FIELD_CONFIG,
   installation: DEFAULT_INSTALLATION_CONFIG,
   relationship: DEFAULT_RELATIONSHIP_CONFIG,
+  support: DEFAULT_SUPPORT_CONFIG,
 }
 
 /**

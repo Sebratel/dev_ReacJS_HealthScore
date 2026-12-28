@@ -128,6 +128,17 @@ services:
       # Config oficial (pesos + limiares) — fonte única do scoring, no volume.
       OFFICIAL_CONFIG_PATH: /app/data/official-config.json
       QUERY_OVERRIDES_PATH: /app/data/query-overrides.json
+      # ── Painel de Exceções ──
+      # A API consulta o ERP (somente leitura) quando a análise roda.
+      PMO_EMAILS: ${PMO_EMAILS:-}
+      EXCECOES_AUTO: ${EXCECOES_AUTO:-on}
+      EXCECOES_PATH: /app/data/excecoes.json
+      DB_ELLEVEN_HOST: ${DB_ELLEVEN_HOST:-}
+      DB_ELLEVEN_PORT: ${DB_ELLEVEN_PORT:-5432}
+      DB_ELLEVEN_DATABASE: ${DB_ELLEVEN_DATABASE:-}
+      DB_ELLEVEN_USER: ${DB_ELLEVEN_USER:-}
+      DB_ELLEVEN_PASSWORD: ${DB_ELLEVEN_PASSWORD:-}
+      DB_ELLEVEN_SSL: ${DB_ELLEVEN_SSL:-false}
       # Base materializada (snapshot gerado pelo `etl`) que o backend carrega em
       # memória. É daqui que vem TODO o scoring — nenhuma tela consulta banco.
       SNAPSHOT_PATH: /snapshot/realClients.data

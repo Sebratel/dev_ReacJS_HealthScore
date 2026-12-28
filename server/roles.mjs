@@ -41,7 +41,7 @@ export function atLeast(role, min) { return rankOf(role) >= rankOf(min) }
 // e do POST /api/engine/:key. É o que vai no campo `scopes` do roles.json.
 export const ALL_SECTORS = '*'
 export const SECTORS = [
-  'financial', 'commercial', 'connection', 'network', 'field', 'installation', 'relationship',
+  'financial', 'commercial', 'connection', 'network', 'field', 'installation', 'relationship', 'support',
 ]
 export const SECTOR_LABELS = {
   financial: 'Financeiro',
@@ -51,6 +51,7 @@ export const SECTOR_LABELS = {
   field: 'Manutenção',
   installation: 'Instalação',
   relationship: 'Relacionamento',
+  support: 'Suporte',
 }
 
 // Grupo de query (scripts/queries/registry.mjs usa rótulos em português) →
@@ -65,6 +66,7 @@ const SECTOR_BY_QUERY_GROUP = {
   field: 'field',
   instalacao: 'installation',
   relacionamento: 'relationship',
+  suporte: 'support',
 }
 
 const csv = (v) => (v || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)

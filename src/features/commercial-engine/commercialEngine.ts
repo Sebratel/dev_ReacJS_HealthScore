@@ -7,7 +7,9 @@ import type {
 import {
   DEFAULT_COMMERCIAL_CONFIG, COMMERCIAL_INDICATOR_ORDER,
   contractAgeBucket, personAgeBucket, sellerTenureBucket, genderLabel, hoodKey, contractTypeKey, SALE_CHANNELS, PERSON_TYPES,
+  areaEligibility, MIN_AREA_CLIENTS,
 } from './commercialConfig'
+import type { AreaEligibility } from './commercialConfig'
 import { scoreToHealthClass } from '@/utils/health'
 const clamp = (v: number, min = 0, max = 100) => Math.min(max, Math.max(min, Math.round(v)))
 
@@ -28,7 +30,7 @@ interface ScoreKeys { contractAge: string; clientAge: string; sellerAge: string;
 
 // ─── Score por cliente — 100% real + config ────────────────────
 // Cada indicador é categórico: o cliente se enquadra em UM índice e recebe a nota dele.
-function scoreClient(c: RealClient, config: CommercialEngineConfig, keys: ScoreKeys) {
+function scoreClient(c: RealClient, config: CommercialEngineConfig, keys: ScoreKeys, area: AreaEligibility) {
   const factors: CommercialScoreFactor[] = []
   let v = 100
   const ind = config.indicators
@@ -49,8 +51,10 @@ function scoreClient(c: RealClient, config: CommercialEngineConfig, keys: ScoreK
   apply('plan', c.plan, 'Plano')
   apply('planValue', String(c.monthlyValue), 'Valor')
   apply('contractAge', keys.contractAge, 'Tempo')
-  apply('city', c.city, 'Cidade')
-  apply('neighborhood', hoodKey(c.city, c.neighborhood), 'Bairro')
+  // D6-3: cidade/bairro com menos de MIN_AREA_CLIENTS clientes ativos não é avaliado
+  if (area.cities.has(c.city)) apply('city', c.city, 'Cidade')
+  const hood = hoodKey(c.city, c.neighborhood)
+  if (area.hoods.has(hood)) apply('neighborhood', hood, 'Bairro')
   apply('clientAge', keys.clientAge, 'Idade cliente')
   apply('sellerAge', keys.sellerAge, 'Idade vendedor')
   apply('clientGender', c.clientGender, 'Gênero cliente')
@@ -73,7 +77,11 @@ function scoreClient(c: RealClient, config: CommercialEngineConfig, keys: ScoreK
   }
 }
 
-export function buildEngineScores(clients: RealClient[], config: CommercialEngineConfig): CommercialEngineScore[] {
+export function buildEngineScores(
+  clients: RealClient[], config: CommercialEngineConfig,
+  area: AreaEligibility = areaEligibility(clients),
+): CommercialEngineScore[] {
+  const naoAvaliado = ` (menos de ${MIN_AREA_CLIENTS} clientes, não avaliado)`
   const labelOf = (k: CommercialIndicatorKey) => config.indicators[k]?.label ?? k
   return clients.map((c) => {
     const cm = monthsSince(c.contractDate)
@@ -90,7 +98,7 @@ export function buildEngineScores(clients: RealClient[], config: CommercialEngin
       sellerAge: sellerAge?.key ?? '',
       sellerTenure: sellerTen?.key ?? '',
     }
-    const s = scoreClient(c, config, keys)
+    const s = scoreClient(c, config, keys, area)
 
     // Breakdown: todos os indicadores configurados, com atributo real + pontuação
     const realValue: Record<CommercialIndicatorKey, string> = {
@@ -98,8 +106,8 @@ export function buildEngineScores(clients: RealClient[], config: CommercialEngin
       plan: c.plan,
       planValue: `R$ ${c.monthlyValue.toFixed(2)}`,
       contractAge: bucket.label,
-      city: c.city,
-      neighborhood: c.neighborhood,
+      city: c.city && !area.cities.has(c.city) ? `${c.city}${naoAvaliado}` : c.city,
+      neighborhood: c.neighborhood && !area.hoods.has(hoodKey(c.city, c.neighborhood)) ? `${c.neighborhood}${naoAvaliado}` : c.neighborhood,
       clientAge: clientAge ? clientAge.label : 'n/d',
       sellerAge: sellerAge ? sellerAge.label : 'n/d',
       clientGender: genderLabel(c.clientGender),
@@ -159,11 +167,14 @@ function buildIndicatorSummary(config: CommercialEngineConfig): CommercialIndica
 }
 
 // ─── Builder principal ─────────────────────────────────────────
+// opts.areaBase: base ativa inteira, para medir a amostra mínima de Cidade e
+// Bairro (D6-3) sem depender do recorte de filtros. Sem ela, usa `clients`.
 export function buildCommercialEngineData(
   clients: RealClient[],
   config: CommercialEngineConfig = DEFAULT_COMMERCIAL_CONFIG,
+  opts: { areaBase?: RealClient[] } = {},
 ): CommercialEngineData {
-  const scores = buildEngineScores(clients, config)
+  const scores = buildEngineScores(clients, config, areaEligibility(opts.areaBase ?? clients))
   const n = Math.max(1, scores.length)
 
   const avgHealthScore = scores.reduce((a, s) => a + s.healthScore, 0) / n

@@ -18,6 +18,7 @@ function collectConfigs() {
   return {
     financial: s.financialConfig, commercial: s.commercialConfig, connection: s.connectionConfig,
     network: s.networkConfig, field: s.fieldConfig, installation: s.installationConfig, relationship: s.relationshipConfig,
+    support: s.supportConfig,
   }
 }
 
@@ -46,7 +47,8 @@ export function initOfficialConfigSync(): void {
       s.financialConfig !== prev.financialConfig || s.commercialConfig !== prev.commercialConfig ||
       s.connectionConfig !== prev.connectionConfig || s.networkConfig !== prev.networkConfig ||
       s.fieldConfig !== prev.fieldConfig || s.installationConfig !== prev.installationConfig ||
-      s.relationshipConfig !== prev.relationshipConfig
+      s.relationshipConfig !== prev.relationshipConfig ||
+      s.supportConfig !== prev.supportConfig
     if (cfgChanged && hasRole(role, 'power_user')) {
       clearTimeout(tCfg)
       tCfg = setTimeout(() => quietAuthedPut('/api/config/configs', { configs: collectConfigs() }), 900)

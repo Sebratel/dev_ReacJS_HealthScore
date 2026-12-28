@@ -18,6 +18,38 @@
 // queries que usam o filtro (default). Edições por query via override.
 export const FROM_DATE = '2026-01-01'
 
+// ─── RG-01 — janela móvel de leitura (PMO, 26/12/2026) ───────────────────
+// Todos os módulos com histórico (Financeiro, Manutenção, Instalação,
+// Relacionamento, Suporte) leem os 12 MESES FECHADOS mais o mês em andamento,
+// até o DIA da referência, inclusive (leitura on-line, o mês corrente entra).
+// O mês mais antigo só sai quando o mês corrente fecha (decidido em
+// 26/12/2026, revendo a regra da manhã, que tirava o mês antigo
+// logo na virada e deixava a janela com 11 meses e poucos dias).
+// Ex.: referência 15/01/2027 → 01/01/2026 a 15/01/2027; referência
+// 31/01/2027 (carga de 01/02/2027) → 01/02/2026 a 31/01/2027.
+// Piso nos ativos: a janela não começa antes de WINDOW_FLOOR (início dos dados
+// validados dos módulos). Só faz diferença nas cargas de dezembro/2026; a
+// partir da carga de 01/01/2027 a janela já começa em 01/01/2026 ou depois.
+// Referência: ativos = DIA ANTERIOR à carga (RG-08: a carga roda à meia-noite
+// com os dados do dia anterior; assim a carga de 01/01/2027 lê exatamente
+// 01/01/2026 a 31/12/2026); coorte (cancelados e
+// retroativa) = data do cancelamento, limitada ao corte $3 (quem não cancelou
+// até o corte usa o corte). Conexão (estado atual / 90 dias) e Comercial
+// (atributos do contrato) não usam esta janela.
+// FROM_DATE fica só para o que não é nota (retiradas, coorte mensal, quedas de
+// PPPoE, entrada no módulo Financeiro).
+export const WINDOW_FLOOR = FROM_DATE
+export const winStart = (ref) => `(date_trunc('month', ${ref}::date + 1) - interval '12 months')`
+export const winEnd = (ref) => `(${ref}::date + 1)`
+export const ACTIVE_REF = '(current_date - 1)'
+export const ACTIVE_WIN_START = `greatest(${winStart(ACTIVE_REF)}, date '${WINDOW_FLOOR}')`
+export const activeWindow = (col) => `${col} >= ${ACTIVE_WIN_START} and ${col} < ${winEnd(ACTIVE_REF)}`
+export const COH_REF = 'least(coalesce(c.cancellation_date::date, $3::date), $3::date)'
+// `$2::date is not null`: o $2 (from) continua sendo passado pela coorte e o
+// Postgres exige que todo parâmetro apareça na consulta.
+export const cohWindow = (col, ref = COH_REF) =>
+  `${col} >= ${winStart(ref)} and ${col} < ${winEnd(ref)} and $2::date is not null`
+
 // ─── Contratos que NÃO são faturados ───────────────────────────
 // O preço mora no PRODUTO (`service_products.selling_price`), não no contrato.
 // Então um contrato de cortesia recebe o plano normal, com o preço de tabela do
@@ -125,7 +157,7 @@ where c.v_status <> 'Cancelado' and p.title is not null
 `
 
 // ─── Field Engine — protocolos de manutenção ──────────────────
-const FIELD_FROM = `
+export const FIELD_FROM = `
 from assignment_incidents ai
 left join assignments a on a.id = ai.assignment_id
 left join incident_types it on it.id = ai.incident_type_id
@@ -211,6 +243,31 @@ export const FIELD_MAINT_CODES = [
 // 30/06/2026). Dos contratos de Nova Santa Rita com protocolo em 2026 só 5
 // seguem ativos (links IP corporativos) e, desde ago/2026, são atendidos por
 // COR, Corporativo, Suporte - Atendimento e Field Service.
+// Preventivo (PMO, 26/12/2026): protocolo de prevenção executado no campo conta
+// A FAVOR, +10 por mês com preventivo (no máximo 1 por mês). Não entra na
+// contagem de reparos (M2), no SLA nem nas improdutivas. Executado = agendado no
+// campo (service_desk_slots) e concluído, não cancelado; o mês é o da conclusão.
+// Vale para qualquer equipe: o dado registrado decide (o tipo de prevenção feito
+// fora da agenda de campo, como o da equipe Suporte, não conta).
+export const FIELD_PREVENT_CODES = [
+  'MNT.CLN.TEC.136', // TEC-MANUT-ACESSO-CLI-PREVENCAO/PROBLEMA
+  'MNT.CLN.TEC.138', // TEC-MANUT-ACESSO-CLI-PREVENCAO/RECORRENTE
+  'MNT.CLN.TEC.147', // TEC-CORP-PREVENTIVO-ACESSO-CLI-PREVENCAO/PROBLEMA
+]
+const fieldPreventSql = (windowSql, statusSql) => `
+select c.contract_number, count(distinct date_trunc('month', a.conclusion_date)) meses
+from assignment_incidents ai
+join assignments a on a.id = ai.assignment_id
+join incident_types it on it.id = ai.incident_type_id
+join contract_service_tags cst on cst.id = ai.contract_service_tag_id
+join contracts c on c.id = cst.contract_id
+where btrim(it.code) = any(${sqlList(FIELD_PREVENT_CODES)})
+  and ai.incident_status_id is distinct from ${INCIDENT_STATUS_CANCELLED}
+  and a.conclusion_date is not null
+  and exists (select 1 from service_desk_slots sx where sx.pre_reserved_assignment_id = a.id)
+  and ${windowSql} and ${statusSql}
+  and c.contract_number::text = any($1::text[])
+group by 1`
 export const FIELD_TEAMS = [
   'Equipe Field Service',
   'Equipe de Reparo NHO/SLE/SPS',
@@ -218,7 +275,7 @@ export const FIELD_TEAMS = [
   'Equipe de Tecnologia NHO/SLE/SPS',
 ]
 const sqlList = (xs) => `array[${xs.map((x) => `'${x.replace(/'/g, "''")}'`).join(', ')}]`
-const FIELD_TEAM_JOIN = `
+export const FIELD_TEAM_JOIN = `
 left join teams tm on tm.id = a.team_id
 `
 // Item M10 (decidido em 03/11/2026): protocolo cancelado não conta — sai da
@@ -233,7 +290,7 @@ export const INCIDENT_STATUS_CANCELLED = 8
 // 01/12/2026, decisão final do PMO). Protocolo cancelado continua fora da
 // contagem, do SLA, da agenda, dos motivos e dos técnicos (M10), mas a visita
 // improdutiva dele conta: o cliente pediu e o técnico se deslocou.
-const FIELD_SCOPE_ALL_STATUS = `
+export const FIELD_SCOPE_ALL_STATUS = `
   btrim(it.code) = any(${sqlList(FIELD_MAINT_CODES)})
   and btrim(tm.title) = any(${sqlList(FIELD_TEAMS)})
   and coalesce(cs.title, '') not ilike 'Suporte T_cnico%'
@@ -263,7 +320,7 @@ const FIELD_SCOPE = `${FIELD_SCOPE_ALL_STATUS}
 // em 17/10/2026, incluído em 10/12/2026): formulário com motivo próprio (erro
 // do backoffice, causa da empresa); vale quando o relato não traz código
 // MAN/INST/OPER.
-const IMPROD_CODE_SQL = `(case
+export const IMPROD_CODE_SQL = `(case
     when r.description ~ '(MAN|INST|OPER)\\.[0-9]{3}'
       then substring(r.description from '((?:MAN|INST|OPER)\\.[0-9]{3})')
     when r.description ~ '2\\.016\\s*-' then '2.016'
@@ -288,9 +345,13 @@ const IMPROD_COUNT_SQL = `count(distinct (a.id, r.beginning_date::date))`
 // CHECKLIST_ONLY_FROM usam só o checklist. Vale o que está registrado, mesmo
 // quando o atendente marca pedido sem motivo (decisão da área).
 // Desfecho de cada protocolo a pedido:
-//   ok     = sem improdutiva e encerrado no dia agendado (ou antes) → +, sem atraso, fora da média
-//   neutro = teve improdutiva do cliente, nenhuma da empresa       → sem atraso, fora da média
-//   falha  = improdutiva da empresa ou encerrado depois do dia     → atraso normal e −
+//   ok     = sem improdutiva da empresa e encerrado no dia agendado (ou antes) → 0, sem atraso
+//   falha  = improdutiva da empresa ou encerrado depois do dia                → atraso normal e −
+// Todo protocolo a pedido sai da Média de SLA (PMO, 26/12/2026; o desfecho
+// "neutro" deixou de existir — pedido_neutro fica sempre 0).
+// Este marcador do checklist é a regra da Manutenção para separar o agendamento
+// a pedido do cliente do agendamento conforme a agenda (RG-05, 27/12/2026); a
+// ideia é levar a mesma metodologia para a Instalação no futuro.
 // Os códigos de improdutiva espelham src/utils/improdutive.ts (teste garante).
 export const CHECKLIST_ONLY_FROM = '2026-11-01'
 export const IMPROD_EMPRESA_CODES = ['MAN.001', 'MAN.004', 'MAN.005', 'MAN.006', 'MAN.007', 'MAN.010', 'MAN.012', 'MAN.013',
@@ -300,7 +361,7 @@ export const IMPROD_CLIENTE_CODES = ['MAN.002', 'MAN.003', 'MAN.008', 'MAN.009',
   'INST.001', 'INST.002', 'INST.003', 'INST.006', 'INST.013', 'INST.016', 'INST.020', 'INST.021',
   'INST.022', 'INST.024', 'INST.025', 'INST.026', 'INST.027']
 // `protBody` = "from … where …" dos protocolos de manutenção (com c, a, ai).
-const clientRequestSql = (protBody) => String.raw`
+export const clientRequestSql = (protBody) => String.raw`
 with prot as materialized (
   select a.id assignment_id, max(c.contract_number) contract_number, max(a.created) criado,
     (max(a.conclusion_date) > max(ai.responsible_final_date))
@@ -380,10 +441,9 @@ improd as materialized (
   ) i
 ),
 resultado as (
-  select p.contract_number, p.atrasado, p.sla_days,
+  select p.contract_number, p.atrasado, p.sla_days, pd.assignment_id is not null a_pedido,
     case when pd.assignment_id is null then null
          when coalesce(i.imp_empresa, false) then 'falha'
-         when coalesce(i.imp_cliente, false) then 'neutro'
          when p.encerrado is null or s.inicio_agendado is null then null
          when p.encerrado::date <= s.inicio_agendado::date then 'ok'
          else 'falha' end desfecho
@@ -397,20 +457,20 @@ select contract_number,
   count(*) filter (where desfecho = 'falha') pedido_falha,
   count(*) filter (where desfecho = 'neutro') pedido_neutro,
   count(*) filter (where desfecho in ('ok', 'neutro') and atrasado) atrasos_perdoados,
-  round(avg(sla_days) filter (where coalesce(desfecho, '') not in ('ok', 'neutro') and sla_days is not null), 2) avg_sla_restante
+  round(avg(sla_days) filter (where not a_pedido and sla_days is not null), 2) avg_sla_restante
 from resultado
 group by contract_number
 having count(*) filter (where desfecho is not null) > 0
 `
 const FIELD_WHERE = `
 where ${FIELD_SCOPE}
-  and a.created >= '${FROM_DATE}'
+  and ${activeWindow('a.created')}
   and c.v_status <> 'Cancelado'
 `
 // Improdutivas da Manutenção: mesmo escopo, com protocolo cancelado.
 const FIELD_WHERE_IMPROD = `
 where ${FIELD_SCOPE_ALL_STATUS}
-  and a.created >= '${FROM_DATE}'
+  and ${activeWindow('a.created')}
   and c.v_status <> 'Cancelado'
 `
 
@@ -419,9 +479,15 @@ where ${FIELD_SCOPE_ALL_STATUS}
 // campo e a telefonia.
 //  - Telefonia passa a contar (23/12/2026): o segmento entrou no Health Score.
 //  - Tipo corporativo (CORP no código ou no título; ATV.EMP = Sebratel
-//    Empresas) só conta quando o protocolo foi agendado no campo. A maioria das
-//    ativações corporativas é feita pelo time interno (Comercial/Instalação
-//    Corporativo), sem visita.
+//    Empresas) conta quando o protocolo foi agendado no campo OU teve patrimônio
+//    alocado (P22, 27/12/2026): os tipos corporativos não são
+//    agendados pelo Field Service, então a agenda sozinha deixava de fora
+//    instalações com equipamento (2026: 200 de 335 corporativos sem agenda,
+//    117 deles "Instalação de Fibra – CORPORATIVO"). Ativação sem agenda e sem
+//    patrimônio (remota) segue fora. A empresa (Sebratel × Sebratel Empresas)
+//    vem da insígnia do cliente (filtro de Empresa), não do tipo do protocolo.
+//  - TEC-CORP-CANCELAMENTO-RETIRADA DE EQUIPAMENTOS (ATV.CLN.TEC.181) tem
+//    prefixo ATV mas não é instalação: fica fora.
 //  - Os demais ATV contam como antes, agendados ou não: o protocolo residencial
 //    em aberto, ainda sem agenda, é justamente o que pode estar atrasando.
 // A equipe não serve de critério: é a que está com o protocolo hoje (depois da
@@ -431,21 +497,65 @@ export const INST_PHONE_CODES = [
   'ATV.CLN.TEC.013', // TEC - Instalação Telefonia com Portabilidade - Telefonia
   'ATV.CLN.TEC.024', // TEC - Telefonia - Reativação
 ]
-const INST_TYPE_SCOPE = `it.code like 'ATV%'
+export const INST_EXCLUDED_CODES = [
+  'ATV.CLN.TEC.181', // TEC-CORP-CANCELAMENTO-RETIRADA DE EQUIPAMENTOS
+]
+export const INST_TYPE_SCOPE = `it.code like 'ATV%'
+  and btrim(it.code) <> all(${sqlList(INST_EXCLUDED_CODES)})
   and (btrim(it.code) = any(${sqlList(INST_PHONE_CODES)})
        or not (it.code ilike '%CORP%' or it.title ilike '%CORP%' or it.code like 'ATV.EMP%')
-       or exists (select 1 from service_desk_slots sx where sx.pre_reserved_assignment_id = a.id))`
+       or exists (select 1 from service_desk_slots sx where sx.pre_reserved_assignment_id = a.id)
+       or exists (select 1 from patrimony_packing_lists ppx
+                   join patrimony_packing_list_items plx on plx.patrimony_packing_list_id = ppx.id
+                  where ppx.assignment_id = a.id))`
 const INST_WHERE = `
 where it.active is true and ${INST_TYPE_SCOPE}
   and ai.incident_status_id is distinct from ${INCIDENT_STATUS_CANCELLED}
-  and a.created >= '${FROM_DATE}'
+  and ${activeWindow('a.created')}
   and c.v_status <> 'Cancelado'
 `
+// Chuva na Instalação (PMO, 27/12/2026): "se chover, pontuar apenas pelo tempo
+// de instalação". O protocolo com improdutiva por chuva (INST.004/005,
+// MAN.004/005 no relato) não conta como SLA atrasado; a improdutiva por chuva
+// vale 0 (src/features/installation-engine/installationConfig.ts). O atraso
+// continua aparecendo no trecho Agendamento → Instalação da jornada.
+export const INST_RAIN_CODES = ['INST.004', 'INST.005', 'MAN.004', 'MAN.005']
+const INST_RAIN_SQL = `exists (select 1 from reports rc
+      where rc.assignment_id = a.id and rc.description ~ '(INST|MAN)\\.00[45]')`
 // Improdutivas da Instalação: mesmo escopo, com protocolo cancelado.
 const INST_WHERE_IMPROD = `
 where it.active is true and ${INST_TYPE_SCOPE}
-  and a.created >= '${FROM_DATE}'
+  and ${activeWindow('a.created')}
   and c.v_status <> 'Cancelado'
+`
+
+// ─── Reagendamentos sem improdutiva (PMO, 26/12/2026 — Manutenção e Instalação)
+// A agenda (service_desk_slots) guarda só a reserva atual. A remarcação fica
+// no relato que o sistema grava a cada mudança: "Reagendado para DD/MM/AAAA no
+// turno da …". Conta 1 por (minuto, data e turno novos): o mesmo reagendamento
+// gravado duas vezes no mesmo minuto vale um. Improdutivas = visitas com
+// código de motivo (MAN/INST/OPER), 1 por dia e código. O protocolo com mais
+// reagendamentos do que improdutivas conta −1 (por protocolo, somado no
+// contrato). Inclui a remarcação antes da visita (decisão de 26/12/2026: todos).
+const REAG_LATERAL = `
+cross join lateral (
+  select
+    count(distinct (date_trunc('minute', r.beginning_date),
+                    substring(r.description from 'Reagendado para ([0-9]{2}/[0-9]{2}/[0-9]{4} no turno da [[:alpha:]]+)')))
+      filter (where r.description ~ '^\\s*Reagendado para [0-9]{2}/[0-9]{2}/[0-9]{4}') reag,
+    count(distinct (r.beginning_date::date, substring(r.description from '((?:MAN|INST|OPER)\\.[0-9]{3})')))
+      filter (where r.description ~ '(MAN|INST|OPER)\\.[0-9]{3}') improd
+  from reports r
+  where r.assignment_id = a.id
+) rr
+`
+const reagSql = (fromWhere) => `
+select c.contract_number,
+  count(distinct a.id) filter (where rr.reag > rr.improd) protocolos,
+  sum(rr.reag) reagendamentos
+${fromWhere}
+group by 1
+having count(distinct a.id) filter (where rr.reag > rr.improd) > 0
 `
 
 // ─── Jornada da instalação (itens M8 e M12, decididos em 06/11/2026) ──────
@@ -473,7 +583,7 @@ const installJourneySql = ({ scope, window, upTo = '' }) => `
 with prim as materialized (
   select distinct on (c.id)
     c.contract_number, a.id assignment_id, ai.protocol, a.created aberto,
-    c.created contrato_criado, c.seller_1_id, ai.client_id
+    c.created contrato_criado, c.seller_1_id, ai.client_id, c.cancellation_date cancelamento
   from assignment_incidents ai
   join assignments a on a.id = ai.assignment_id
   join incident_types it on it.id = ai.incident_type_id
@@ -494,7 +604,15 @@ select p.contract_number, p.protocol protocolo,
   to_char((select min(r.beginning_date) from reports r
             where r.assignment_id = p.assignment_id
               and ${BKO_SCHEDULE_REPORT}${upTo.replace('{{col}}', 'r.beginning_date')}), 'YYYY-MM-DD HH24:MI:SS') agendamento,
-  to_char(${INST_ALLOC_SQL('p.assignment_id', upTo.replace('{{col}}', 'plis.created'))}, 'YYYY-MM-DD HH24:MI:SS') primeira_alocacao
+  to_char(${INST_ALLOC_SQL('p.assignment_id', upTo.replace('{{col}}', 'plis.created'))}, 'YYYY-MM-DD HH24:MI:SS') primeira_alocacao,
+  -- Antecipado (PMO, 27/12/2026): 1º agendamento = a 1ª reserva da agenda
+  -- (menor reserved_date; a agenda guarda as reservas antigas na remarcação),
+  -- como "data|turno" (shift 1 = manhã, 2 = tarde).
+  (select to_char(sx.slot_date, 'YYYY-MM-DD') || '|' || sx.shift
+     from service_desk_slots sx
+    where sx.pre_reserved_assignment_id = p.assignment_id
+      and sx.reserved_date is not null and sx.deleted is not true${upTo.replace('{{col}}', 'sx.reserved_date')}
+    order by sx.reserved_date, sx.begin_date limit 1) agenda_1a
 from prim p
 left join people pe on pe.id = p.client_id
 where ${window}
@@ -509,12 +627,99 @@ left join people p2 on p2.id = a.responsible_id
 left join contract_service_tags cst on cst.id = ai.contract_service_tag_id
 left join contracts c on c.id = cst.contract_id
 `
+const CANCEL_IDS = '(1142,1131,1021,1143,1154)'
+// Separação Suporte × Relacionamento pelo código (PMO, 25/12/2026): o Suporte
+// conta só os técnicos (código MNT ou MDP) com equipe Suporte ou COR, sem agenda
+// de campo. O MNT já fica fora daqui; o MDP que o Suporte conta sai do
+// Relacionamento. Todo o resto fora de ATV e MNT fica aqui, de qualquer equipe,
+// inclusive o atendimento feito pela equipe Suporte e o autoatendimento da Isa.
+const REL_NOT_SUP = `
+  and not (
+    coalesce(btrim(it.code), '') like 'MDP%'
+    and coalesce((select btrim(t.title) from teams t where t.id = a.team_id), '') ~* '^(COR\\y|Suporte)'
+    and ai.incident_status_id is distinct from 8
+    and not exists (select 1 from service_desk_slots s where s.pre_reserved_assignment_id = a.id)
+  )
+`
 const REL_WHERE = `
 where it.active is true
   and not (it.code like 'ATV%' or it.code like 'MNT%')
-  and a.created >= '${FROM_DATE}' and c.v_status <> 'Cancelado'
+  and ${activeWindow('a.created')} and c.v_status <> 'Cancelado'
+  ${REL_NOT_SUP}
 `
-const CANCEL_IDS = '(1142,1131,1021,1143,1154)'
+
+// ─── Suporte Engine — acionamentos remotos (Suporte + COR) ─────
+// Regra (25/12/2026): acionamento técnico do cliente resolvido sem ida a campo,
+// com equipe atual Suporte ou COR: só tipos de código MNT ou MDP (falha,
+// configuração, senha, informação, ISA e os ainda em aberto). O atendimento com
+// outro código (financeiro, cadastro, ouvidoria) conta no Relacionamento, mesmo
+// quando é a equipe Suporte que atende. Ficam de fora protocolo cancelado
+// (status 8) e contrato cancelado. Telefonia (MNT.CLN.TEC.008) remota entra de qualquer
+// equipe e conta como COR quando não está com o Suporte. ISA inclui o usuário
+// de integração UMOV ME TECNOLOGIA. A janela é a da RG-01 (12 meses fechados + o mês corrente) e a nota usa a média por
+// mês. "falha" (MNT.CLN.TEC.001 ou instabilidade, indisponibilidade, lentidão,
+// exceto prevenção) é só informação na tela.
+// Corporativo (PMO, P15, 26/12/2026): o reparo de cliente corporativo feito pelo
+// time interno, sem ida a campo, conta aqui. Pelo CÓDIGO, de qualquer equipe
+// que não seja de campo (Manutenção Corporativo, Manutenções FO, Instalação
+// Corporativo…): o que cai numa equipe de campo já é da Manutenção. Auditoria e
+// correção técnica internas (MNT.EMP.TEC.023/015) não são pedido do cliente e
+// ficam fora.
+export const SUP_CORP_CODES = [
+  'MNT.CLN.TEC.119', // Manutenção de Cliente Corporativo/PME
+  'MNT.CLN.TEC.145', // TEC-CORP-MANUT-ACESSO-CLI-REQUISICAO
+  'MNT.CLN.TEC.146', // TEC-CORP-MANUT-INCIDENTE/PROBLEMA
+  'MNT.CLN.TEC.167', // TEC-MANUT-ACESSO-CLIENTE-CORP
+]
+const SUP_SQL = (since, until, contractFilter) => `
+select contract_number,
+  count(*) total,
+  count(*) filter (where is_cor) total_cor,
+  count(*) filter (where is_isa) total_isa,
+  count(*) filter (where aberto) abertos,
+  count(*) filter (where falha) falhas,
+  to_json((array_agg(json_build_object(
+      'numero', protocolo, 'data', to_char(criado, 'YYYY-MM-DD'), 'equipe', case when is_cor then 'cor' else 'suporte' end,
+      'tipo', tipo, 'motivo', motivo, 'isa', is_isa, 'aberto', aberto, 'falha', falha)
+    order by criado desc))[1:30]) protocolos
+from (
+  select c.contract_number, a.id, max(ai.protocol::text) protocolo, max(a.created) criado,
+    max(it.title) tipo,
+    max(concat_ws(' > ', ssc1.title, ssc2.title, ssc3.title, ssc4.title)) motivo,
+    bool_or(btrim(tm.title) ~* '^COR\\y'
+      or (coalesce(btrim(it.code), '') = 'MNT.CLN.TEC.008' and btrim(tm.title) !~* '^Suporte')) is_cor,
+    coalesce(bool_or(u.name ilike 'ISA - AGENTE VIRTUAL%' or btrim(u.name) ilike 'UMOV ME TECNOLOGIA'), false) is_isa,
+    bool_and(a.conclusion_date is null) aberto,
+    bool_or(
+      coalesce(it.title, '') !~* 'PREVEN[CÇ]'
+      and (coalesce(btrim(it.code), '') = 'MNT.CLN.TEC.001'
+        or concat_ws(' ', ssc1.title, ssc2.title, ssc3.title, ssc4.title)
+           ~* '(instabilidade|indisponibilidade|instável|indisponível|lentidão)')
+    ) falha
+  from assignment_incidents ai
+  join assignments a on a.id = ai.assignment_id
+  join teams tm on tm.id = a.team_id
+  join contract_service_tags cst on cst.id = ai.contract_service_tag_id
+  join contracts c on c.id = cst.contract_id
+  left join v_users u on u.id = a.created_by
+  left join incident_types it on it.id = ai.incident_type_id
+  left join solicitation_category_matrices scm on scm.id = ai.solicitation_category_matrix_id
+  left join solicitation_service_categories ssc1 on ssc1.id = scm.service_category_id_1
+  left join solicitation_service_categories ssc2 on ssc2.id = scm.service_category_id_2
+  left join solicitation_service_categories ssc3 on ssc3.id = scm.service_category_id_3
+  left join solicitation_service_categories ssc4 on ssc4.id = scm.service_category_id_4
+  where (btrim(tm.title) ~* '^(COR\\y|Suporte)' or coalesce(btrim(it.code), '') = 'MNT.CLN.TEC.008'
+         or (btrim(it.code) = any(${sqlList(SUP_CORP_CODES)}) and btrim(tm.title) <> all(${sqlList(FIELD_TEAMS)})))
+    and a.created >= ${since}${until}
+    and ai.incident_status_id is distinct from 8
+    and coalesce(btrim(it.code), '') ~ '^(MNT|MDP)'
+    and not exists (select 1 from service_desk_slots s where s.pre_reserved_assignment_id = a.id)
+    and ${contractFilter}
+    and c.contract_number::text = any($1::text[])
+  group by c.contract_number, a.id
+) q
+group by contract_number
+`
 
 // ─── Financeiro — status de cada fatura ────────────────────────
 //   on_time = paga até o vencimento | late = paga após o vencimento
@@ -540,6 +745,138 @@ const INV_BASE = (extraWhere) => `
     and (fn.title is null or fn.title <> 'DF - TARIFA BAIXA DE TÍTULO')
     and date(frt.issue_date) >= '${FROM_DATE}'
     ${extraWhere}
+`
+
+// ─── Financeiro — janela móvel (FIN-01, revisão da PMO de 26/12/2026) ──────
+// A janela da RG-01: os 12 meses fechados mais o mês em andamento, até o DIA
+// da referência, inclusive. Ex.: referência 15/01/2027 → 01/01/2026 a
+// 15/01/2027. O mês corrente entra (leitura on-line), como na Rede.
+// Referência: na carga dos ativos, a data da carga; na coorte, a data do
+// cancelamento (limitada ao corte da coorte, $3). A fatura entra pelo
+// VENCIMENTO (só as já vencidas até a referência); o desbloqueio pela data do
+// evento; a renegociação pela data do acordo. As faixas saem de
+// scripts/fin/financialJoin.mjs.
+export const FIN_REF_ACTIVE = ACTIVE_REF
+export const FIN_REF_COHORT = COH_REF
+const finWindow = (col, ref) => `${col} >= ${ref === ACTIVE_REF ? ACTIVE_WIN_START : winStart(ref)}
+    and ${col} < ${winEnd(ref)}`
+
+// Desbloqueio por confiança (evento do contrato). O bloqueio automático traz o
+// número da fatura no texto; o desbloqueio, não.
+export const TRUST_UNLOCK_DESCRIPTIONS = [
+  'Desbloqueio Financeiro realizado pelo cliente através do atendimento telefônico.',
+  'Desbloqueio Financeiro realizado pela tela de atendimento ao cliente.',
+  'Desbloqueio Financeiro realizado pelo usuário através do Portal de Relacionamento.',
+]
+const TRUST_UNLOCK_SQL = `(${TRUST_UNLOCK_DESCRIPTIONS.map((d) => `'${d}'`).join(',\n    ')})`
+
+// Pior atraso por contrato: fatura paga conta até o pagamento; fatura ainda em
+// aberto (ou paga depois da referência) conta até a data de referência.
+export const finInvSql = (ref, statusWhere) => `
+with fat as (
+  select c.contract_number, frt.id, frt.expiration_date::date venc,
+         min(frt2.client_paid_date)::date pago, ${ref} as data_carga
+  from contracts c
+  join financial_receivable_titles frt on frt.contract_id = c.id
+  left join financial_receipt_titles frt2 on frt2.financial_receivable_title_id = frt.id
+  left join financers_natures fn on fn.id = frt2.financer_nature_id
+  where ${statusWhere}
+    and frt.title like '%FAT%'
+    and frt.deleted = 'False'
+    and frt.renegotiated = 'False'
+    and frt.bill_title_id is null
+    and (fn.title is null or fn.title <> 'DF - TARIFA BAIXA DE TÍTULO')
+    and ${finWindow('frt.expiration_date', ref)}
+    and c.contract_number::text = any($1::text[])
+  group by c.contract_number, frt.id, frt.expiration_date, c.cancellation_date
+),
+d as (
+  select contract_number, venc,
+    case when pago is not null and pago <= data_carga then pago end pago_ref,
+    case when pago is not null and pago <= data_carga then pago - venc else data_carga - venc end atraso
+  from fat
+)
+select contract_number,
+  count(*) faturas,
+  max(atraso) filter (where atraso > 0) pior_atraso_dias,
+  max(atraso) filter (where atraso > 0 and pago_ref is null) pior_aberto_dias,
+  count(*) filter (where pago_ref is null) em_aberto,
+  count(*) filter (where pago_ref < venc) pagas_antes,
+  count(*) filter (where pago_ref = venc) pagas_no_dia
+from d
+group by contract_number
+`
+
+// Desbloqueio por confiança, uma vez por fatura. A fatura é a do último
+// bloqueio automático antes do desbloqueio. Bloqueio indevido (a fatura já
+// estava paga antes do dia do bloqueio — falha de processo, P-1) não conta e
+// vai em trust_falhas. Desbloqueio sem bloqueio anterior conta sozinho.
+export const finTrustSql = (ref, statusWhere) => `
+with desb as (
+  select c.id contract_id, c.contract_number, ce.id ev_id, ce."date" ts
+  from contracts c
+  join contract_events ce on ce.contract_id = c.id
+  where ${statusWhere}
+    and ce.description in ${TRUST_UNLOCK_SQL}
+    and ${finWindow('ce."date"', ref)}
+    and c.contract_number::text = any($1::text[])
+),
+lig as (
+  select d.*, b.fatura, b.dia_bloqueio
+  from desb d
+  left join lateral (
+    select (regexp_match(cb.description, 'Nº\\s*(\\S+?)\\.\\s*Realizado'))[1] fatura, cb."date"::date dia_bloqueio
+    from contract_events cb
+    where cb.contract_id = d.contract_id
+      and cb.description ilike 'Contrato bloqueado por possuir títulos em atraso%'
+      and cb."date" <= d.ts
+    order by cb."date" desc
+    limit 1
+  ) b on true
+),
+cls as (
+  select l.contract_number, coalesce(l.fatura, 'ev' || l.ev_id::text) chave, l.ts::date dia,
+    coalesce((
+      select min(frt2.client_paid_date)::date < l.dia_bloqueio
+      from financial_receivable_titles frt
+      join financial_receipt_titles frt2 on frt2.financial_receivable_title_id = frt.id
+      where frt.contract_id = l.contract_id and frt.title = l.fatura and frt.deleted = 'False'
+    ), false) falha
+  from lig l
+),
+por_fatura as (
+  select contract_number, chave, min(dia) dia, bool_and(falha) falha
+  from cls
+  group by contract_number, chave
+)
+select contract_number,
+  count(*) filter (where not falha) trust_releases,
+  count(*) filter (where falha) trust_falhas,
+  array_remove(array_agg(distinct case when not falha then to_char(dia, 'YYYY-MM') end), null) meses
+from por_fatura
+group by contract_number
+`
+
+// Renegociação: uma vez por fatura renegociada, pelo vencimento da fatura.
+// Renegociação pela DATA DO ACORDO (financial_renegotiations.date), não pelo
+// vencimento da fatura. O vínculo fatura ↔ acordo é financial_renegotiation_titles:
+// type 0 = fatura de ORIGEM (a que foi renegociada), type 1 = fatura GERADA. A
+// gerada pode ser renegociada de novo depois; aí ela aparece como type 0 do
+// acordo seguinte — por isso só type 0 conta. Um evento por acordo (fr.id).
+export const finRenegSql = (ref, statusWhere) => `
+select c.contract_number, count(distinct fr.id) renegotiations,
+  array_agg(distinct to_char(fr.date, 'YYYY-MM')) meses
+from contracts c
+join financial_receivable_titles frt on frt.contract_id = c.id
+join financial_renegotiation_titles rt on rt.financial_receivable_title_id = frt.id
+  and rt.type = 0 and coalesce(rt.deleted, false) = false
+join financial_renegotiations fr on fr.id = rt.financial_renegotiation_id
+  and coalesce(fr.deleted, false) = false
+where ${statusWhere}
+  and frt.title like '%FAT%' and frt.deleted = 'False'
+  and ${finWindow('fr.date', ref)}
+  and c.contract_number::text = any($1::text[])
+group by c.contract_number
 `
 
 // ─── Coorte (Cancelados) — base compartilhada pelas queries gêmeas ─────
@@ -802,6 +1139,14 @@ ${FIELD_FROM} ${FIELD_TEAM_JOIN} ${FIELD_SCHED_JOIN} ${FIELD_WHERE}
 `),
   },
   {
+    id: 'Q_FIELD_REAG', engine: 'field', db: 'postgres',
+    title: 'Reagendamentos sem improdutiva — manutenção',
+    description: 'Por contrato, os protocolos do escopo com mais reagendamentos (relatos "Reagendado para …") do que improdutivas registradas. −1 por protocolo (PMO, 26/12/2026).',
+    params: ['$1 = contract_numbers (text[])'],
+    sql: reagSql(`${FIELD_FROM} ${FIELD_TEAM_JOIN} ${REAG_LATERAL} ${FIELD_WHERE}
+  and c.contract_number::text = any($1::text[])`),
+  },
+  {
     id: 'Q_FIELD_IMPROD', engine: 'field', db: 'postgres',
     title: 'Improdutivas de manutenção por contrato',
     description: 'Visitas improdutivas por código de motivo (MAN/INST/OPER no texto do relato), por contrato, nos protocolos de manutenção do escopo, inclusive os cancelados. Conta 1 por visita (protocolo × dia) e código. O peso de cada código está em src/utils/improdutive.ts.',
@@ -817,9 +1162,16 @@ group by 1, 2
 `,
   },
   {
+    id: 'Q_FIELD_PREVENT', engine: 'field', db: 'postgres',
+    title: 'Preventivos executados por contrato',
+    description: 'Meses distintos com protocolo de prevenção executado (agendado no campo, concluído, não cancelado), pelo mês da conclusão, na janela móvel. Conta a favor na Manutenção (PMO, 26/12/2026).',
+    params: ['$1 = contract_numbers (text[])'],
+    sql: fieldPreventSql(activeWindow('a.conclusion_date'), "c.v_status <> 'Cancelado'"),
+  },
+  {
     id: 'Q_FIELD_CLIENT_REQ', engine: 'field', db: 'postgres',
     title: 'Agendamento a pedido do cliente (M7) por contrato',
-    description: 'Protocolos de manutenção a pedido do cliente (checklist; sem checklist, a máscara do relato; a partir de CHECKLIST_ONLY_FROM só o checklist) e o desfecho: atendido no dia (ok), remarcado pelo cliente (neutro) ou falha nossa (falha). Traz os atrasos perdoados e a média de SLA sem os protocolos perdoados.',
+    description: 'Protocolos de manutenção a pedido do cliente (checklist; sem checklist, a máscara do relato; a partir de CHECKLIST_ONLY_FROM só o checklist) e o desfecho: atendido no dia (ok) ou falha nossa (falha). Traz os atrasos perdoados e a média de SLA sem os protocolos a pedido do cliente.',
     params: ['$1 = contract_numbers (text[])'],
     sql: clientRequestSql(`${FIELD_FROM} ${FIELD_TEAM_JOIN} ${FIELD_WHERE}
   and c.contract_number::text = any($1::text[])`),
@@ -868,12 +1220,12 @@ group by p2.name order by n desc
   {
     id: 'Q_INST_PROT', engine: 'instalacao', db: 'postgres',
     title: 'Protocolos / SLA de instalação por contrato',
-    description: 'Protocolos e atraso de SLA (nível protocolo). M12: o prazo é medido até a 1ª alocação do patrimônio (sem alocação, o encerramento). SLA médio e venda→agenda seguem na saída, só informativos (M8).',
+    description: 'Protocolos e atraso de SLA (nível protocolo). M12: o prazo é medido até a 1ª alocação do patrimônio (sem alocação, o encerramento). Protocolo com improdutiva por chuva não conta como atrasado (PMO, 27/12/2026). SLA médio e venda→agenda seguem na saída, só informativos (M8).',
     params: ['$1 = contract_numbers (text[])'],
     sql: `
 select contract_number,
   count(*) protocol_count,
-  count(*) filter (where late) sla_late_count,
+  count(*) filter (where late and not chuva) sla_late_count,
   round(avg(sla_days) filter (where sla_days is not null)::numeric, 2) avg_sla_days,
   round(avg(s2a_days) filter (where s2a_days is not null)::numeric, 2) sale_to_schedule_days
 from (
@@ -881,6 +1233,8 @@ from (
     -- M12: o prazo é medido até a 1ª alocação do patrimônio (sem alocação, o encerramento)
     (coalesce(${INST_ALLOC_SQL('a.id')}, max(a.conclusion_date)) > max(ai.responsible_final_date))
       or (coalesce(${INST_ALLOC_SQL('a.id')}, max(a.conclusion_date)) is null and max(ai.responsible_final_date) < now()) late,
+    -- Chuva (PMO, 27/12/2026): protocolo com improdutiva por chuva não conta como atrasado
+    ${INST_RAIN_SQL} chuva,
     case when max(a.conclusion_date) is not null
       then extract(epoch from (max(a.conclusion_date) - max(a.created))) / 86400.0 end sla_days,
     case when min(sds.begin_date) is not null
@@ -901,6 +1255,14 @@ group by contract_number
 ${FIELD_FROM} ${FIELD_SCHED_JOIN} ${INST_WHERE}
   and c.contract_number::text = any($1::text[])
 `),
+  },
+  {
+    id: 'Q_INST_REAG', engine: 'instalacao', db: 'postgres',
+    title: 'Reagendamentos sem improdutiva — instalação',
+    description: 'Por contrato, os protocolos de instalação com mais reagendamentos (relatos "Reagendado para …") do que improdutivas registradas. −1 por protocolo (PMO, 26/12/2026).',
+    params: ['$1 = contract_numbers (text[])'],
+    sql: reagSql(`${FIELD_FROM} ${REAG_LATERAL} ${INST_WHERE}
+  and c.contract_number::text = any($1::text[])`),
   },
   {
     id: 'Q_INST_IMPROD', engine: 'instalacao', db: 'postgres',
@@ -924,7 +1286,7 @@ group by 1, 2
     params: ['$1 = contract_numbers (text[])'],
     sql: installJourneySql({
       scope: 'c.contract_number::text = any($1::text[])',
-      window: `p.aberto >= '${FROM_DATE}'`,
+      window: activeWindow('p.aberto'),
     }),
   },
   {
@@ -1013,6 +1375,19 @@ group by c.contract_number
     sql: `select p2.name v, count(distinct a.id) n ${REL_FROM} ${REL_WHERE} and p2.id is not null group by p2.name order by n desc`,
   },
 
+  // ── Suporte Engine — suporte ───────────────────────────────
+  {
+    id: 'Q_SUP_PROT', engine: 'suporte', db: 'postgres',
+    title: 'Acionamentos remotos (Suporte + COR) por contrato',
+    description: 'Acionamentos técnicos (código MNT ou MDP) na janela móvel (12 meses fechados + o mês corrente) resolvidos por Suporte ou COR, sem agenda de campo, com a lista dos protocolos.',
+    params: ['$1 = contract_numbers (text[])'],
+    sql: SUP_SQL(
+      ACTIVE_WIN_START,
+      `\n    and a.created < ${winEnd(ACTIVE_REF)}`,
+      "c.v_status <> 'Cancelado'",
+    ),
+  },
+
   // ── Coorte mensal — conexões provisionadas (MariaDB) ─────────
   {
     id: 'Q_MARIA_CONEXOES_MES', engine: 'mensal', db: 'mariadb',
@@ -1068,18 +1443,24 @@ group by dia
   // ── Network Engine — massivas (MariaDB) × infra (PostgreSQL) ─
   {
     id: 'Q_MARIA_SPLITTER', engine: 'rede', db: 'mariadb',
-    title: 'Massivas por splitter (MariaDB)',
-    description: 'Agregado de massivas por splitter_code: contagem, offline médio e estouro.',
+    title: 'Massivas por splitter e mês (MariaDB)',
+    description: 'Massivas fechadas, sem as canceladas e sem as classificadas como "Erro de Abertura", por splitter_code e mês do evento (identificação, ou abertura sem identificação): quantidade, minutos fora do ar somados e atraso somado das que estouraram o prazo. A janela de 12 meses (até a carga, ou até o cancelamento) e a tabela de eventos são aplicadas no ETL (scripts/net/networkJoin.mjs). Até 26/12/2026 era um agregado de todo o histórico por splitter.',
     params: [],
     sql: `
 select mhs.splitter_code,
+  date_format(coalesce(mh.event_identified_at, mh.opened_at), '%Y-%m') ym,
   count(*) massive_count,
-  round(avg(timestampdiff(minute, coalesce(mh.event_identified_at, mh.opened_at), mh.closed_at)), 2) avg_offline_min,
-  round(avg(case when mh.closed_at > mh.expected_close_at then timestampdiff(minute, mh.expected_close_at, mh.closed_at) end), 2) avg_overage_min
+  sum(timestampdiff(minute, coalesce(mh.event_identified_at, mh.opened_at), mh.closed_at)) offline_sum_min,
+  sum(case when mh.closed_at > mh.expected_close_at then timestampdiff(minute, mh.expected_close_at, mh.closed_at) else 0 end) overage_sum_min,
+  sum(case when mh.closed_at > mh.expected_close_at then 1 else 0 end) overage_n
 from DB_Massives.massiva_history mh
-left join DB_Massives.massiva_history_splitters mhs on mhs.massiva_history_id = mh.id
+join DB_Massives.massiva_history_splitters mhs on mhs.massiva_history_id = mh.id
 where mhs.splitter_code is not null and mh.closed_at is not null
-group by mhs.splitter_code
+  -- Não é evento (26/12/2026): massiva cancelada (erro de abertura, duplicada,
+  -- cancelada para refazer) e massiva encerrada com classificação "Erro de Abertura".
+  and coalesce(mh.status, '') <> 'cancelada'
+  and coalesce(mh.classificacao, '') <> 'Erro de Abertura'
+group by mhs.splitter_code, ym
 `,
   },
   {
@@ -1134,7 +1515,7 @@ from ord group by telefone
     sql: `
 select c.contract_number::text contract_number, as3.code splitter_code,
   as2.title site, ac2.title concentrator, aap.title access_point, as3.title splitter,
-  ac.slot_olt slot, ac.port_olt pon
+  ac.slot_olt slot, ac.port_olt pon, ac.id::text auth_id
 from authentication_contracts ac
 left join authentication_concentrators ac2 on ac2.id = ac.authentication_concentrator_id
 left join authentication_access_points aap on aap.id = ac.authentication_access_point_id
@@ -1187,69 +1568,25 @@ group by contract_number
   },
   {
     id: 'Q_INV_DIAS', engine: 'financeiro', db: 'postgres',
-    title: 'Dias de atraso e pagamento antecipado por contrato',
+    title: 'Pior atraso das faturas por contrato (janela de 12 meses)',
     description:
-      'Alimenta as FAIXAS da planilha do Financeiro. Devolve, por contrato: o PIOR atraso entre as faturas pagas (dias), quantas foram pagas antes do vencimento e quantas no próprio dia. A faixa em si é decidida no código (lateKeyOf), não aqui — o SQL entrega o número cru, para os cortes viverem num lugar só.',
+      'FIN-01 (26/12/2026). Faturas com vencimento na janela móvel (12 meses fechados mais o mês corrente, até o dia da carga). Por contrato: o PIOR atraso (fatura paga: até o pagamento; em aberto: até a data da carga), o pior atraso só das em aberto, e quantas foram pagas antes e no dia do vencimento. A faixa é decidida no código (lateKeyOf, scripts/fin/financialJoin.mjs).',
     params: ['$1 = contract_numbers (text[])'],
-    sql: `
-select c.contract_number,
-  max(frt2.client_paid_date::date - frt.expiration_date::date)
-    filter (where frt2.client_paid_date::date > frt.expiration_date::date) pior_atraso_dias,
-  count(*) filter (where frt2.client_paid_date::date < frt.expiration_date::date) pagas_antes,
-  count(*) filter (where frt2.client_paid_date::date = frt.expiration_date::date) pagas_no_dia
-from contracts c
-join financial_receivable_titles frt on frt.contract_id = c.id
-join financial_receipt_titles frt2 on frt2.financial_receivable_title_id = frt.id
-left join financers_natures fn on fn.id = frt2.financer_nature_id
-where c.v_status <> 'Cancelado'
-  and frt.title like '%FAT%'
-  and frt.deleted = 'False'
-  and frt.renegotiated = 'False'
-  and frt.bill_title_id is null
-  and (fn.title is null or fn.title <> 'DF - TARIFA BAIXA DE TÍTULO')
-  and date(frt.issue_date) >= '${FROM_DATE}'
-  and frt2.client_paid_date is not null
-  and c.contract_number::text = any($1::text[])
-group by c.contract_number
-`,
+    sql: finInvSql(FIN_REF_ACTIVE, "c.v_status <> 'Cancelado'"),
   },
   {
     id: 'Q_RENEG_AGG', engine: 'financeiro', db: 'postgres',
-    title: 'Renegociações por contrato',
-    description: 'Títulos FAT renegotiated=True por contrato, com os MESES distintos em que ocorreram. Os meses são o insumo da recorrência: meses consecutivos = recorrente, e a classificação em si é feita no código (recurrence.ts), não aqui.',
+    title: 'Renegociações por contrato (janela de 12 meses)',
+    description: 'FIN-01 (26/12/2026). Acordos de renegociação (financial_renegotiations) com data na janela móvel (12 meses fechados mais o mês corrente), um por acordo, ligados ao contrato pela fatura FAT de origem (financial_renegotiation_titles.type = 0), com os meses da data do acordo. Faixa (eventual pelo número, recorrente pela sequência de meses seguidos) em recurrence.ts/financialJoin.mjs.',
     params: ['$1 = contract_numbers (text[])'],
-    sql: `
-select c.contract_number, count(distinct frt.id) renegotiations,
-  array_agg(distinct to_char(frt.issue_date, 'YYYY-MM')) meses
-from contracts c
-join financial_receivable_titles frt on frt.contract_id = c.id
-where c.v_status <> 'Cancelado'
-  and frt.title like '%FAT%' and frt.deleted = 'False' and frt.renegotiated = 'True'
-  and date(frt.issue_date) >= '${FROM_DATE}'
-  and c.contract_number::text = any($1::text[])
-group by c.contract_number
-`,
+    sql: finRenegSql(FIN_REF_ACTIVE, "c.v_status <> 'Cancelado'"),
   },
   {
     id: 'Q_TRUST_AGG', engine: 'financeiro', db: 'postgres',
-    title: 'Desbloqueios por confiança por contrato',
-    description: 'Eventos de desbloqueio financeiro por confiança, com os MESES distintos em que ocorreram. Meses consecutivos = uso recorrente, que a planilha pune muito mais que o uso espalhado.',
+    title: 'Desbloqueios por confiança por contrato (janela de 12 meses)',
+    description: 'FIN-01 (26/12/2026). Desbloqueios por confiança na janela móvel (12 meses fechados mais o mês corrente), uma vez por fatura (a do último bloqueio antes do desbloqueio). Bloqueio de conta já paga (P-1) não conta (trust_falhas).',
     params: ['$1 = contract_numbers (text[])'],
-    sql: `
-select c.contract_number, count(*) trust_releases,
-  array_agg(distinct to_char(ce."date", 'YYYY-MM')) meses
-from contracts c
-join contract_events ce on ce.contract_id = c.id
-where c.v_status <> 'Cancelado'
-  and ce.description in (
-    'Desbloqueio Financeiro realizado pelo cliente através do atendimento telefônico.',
-    'Desbloqueio Financeiro realizado pela tela de atendimento ao cliente.',
-    'Desbloqueio Financeiro realizado pelo usuário através do Portal de Relacionamento.'
-  )
-  and date(ce."date") >= '${FROM_DATE}'
-  and c.contract_number::text = any($1::text[])
-group by c.contract_number
-`,
+    sql: finTrustSql(FIN_REF_ACTIVE, "c.v_status <> 'Cancelado'"),
   },
 
   // ── Conexão — quedas de PPPoE (status da ONU, banco AutoISP) ─
@@ -1257,11 +1594,14 @@ group by c.contract_number
     id: 'Q_AUTOISP_ONU_STATUS', engine: 'conexao', db: 'autoisp',
     title: 'Quedas de PPPoE — mudanças de status da ONU (AutoISP)',
     description:
-      'Mudanças de status da ONU (up / OK / warning / critical / power_fail / loss_signal) agregadas por contrato + status desde a data de corte. Roda no banco AutoISP (DB_AUTOISP_*); o cruzamento com a base é feito no ETL por contract_id/client_id.',
+      'Mudanças de status da ONU (up / OK / warning / critical / power_fail / loss_signal) agregadas por contrato + status desde a data de corte. Para os quatro status negativos traz também os DIAS com o evento (Brasília; o AutoISP grava em UTC), base da régua de 90 dias das quedas de PPPoE (25/12/2026). Roda no banco AutoISP (DB_AUTOISP_*); o cruzamento com a base é feito no ETL por contract_id/client_id.',
     params: ['$1 = data inicial (FROM_DATE)'],
     sql: `
 select c.contract_id::text contract_id, s.subsc_id::text client_id,
-  osc.new_status, count(*) qty
+  osc.new_status, count(*) qty,
+  case when osc.new_status in ('power_fail', 'loss_signal', 'critical', 'warning')
+    then string_agg(distinct to_char(osc.new_status_timestamp - interval '3 hours', 'YYYY-MM-DD'), ' ')
+  end dias
 from contracts c
 left join subscribers s on s.subsc_id = c.subscriber_id
 join contracted_services cs on cs.contract_id = c.contract_id
@@ -1607,38 +1947,25 @@ from (
 group by contract_number`,
   },
   {
-    id: 'Q_COH_RENEG', engine: 'cancelados', db: 'postgres',
-    title: 'Coorte — renegociações por contrato',
-    description: 'Títulos FAT renegotiated=True. $1 = contract_numbers, $2 = from, $3 = to.',
+    id: 'Q_COH_INV_DIAS', engine: 'cancelados', db: 'postgres',
+    title: 'Coorte — pior atraso das faturas (janela de 12 meses)',
+    description: 'Gêmea de Q_INV_DIAS: 12 meses fechados mais o mês do cancelamento, até o dia do cancelamento (limitado ao corte $3). $1 = contract_numbers, $2 = from (não usado), $3 = to.',
     params: ['$1 = contract_numbers', '$2 = from', '$3 = to'],
-    sql: `
-select c.contract_number, count(distinct frt.id) renegotiations
-from contracts c
-join financial_receivable_titles frt on frt.contract_id = c.id
-where {{statusFilter}}
-  and frt.title like '%FAT%' and frt.deleted = 'False' and frt.renegotiated = 'True'
-  and date(frt.issue_date) >= $2::date and date(frt.issue_date) < ($3::date + 1)
-  and c.contract_number::text = any($1::text[])
-group by c.contract_number`,
+    sql: finInvSql(FIN_REF_COHORT, '{{statusFilter}} and $2::date is not null'),
+  },
+  {
+    id: 'Q_COH_RENEG', engine: 'cancelados', db: 'postgres',
+    title: 'Coorte — renegociações (janela de 12 meses)',
+    description: 'Gêmea de Q_RENEG_AGG: 12 meses fechados mais o mês do cancelamento, até o dia do cancelamento (limitado ao corte $3). $1 = contract_numbers, $2 = from (não usado), $3 = to.',
+    params: ['$1 = contract_numbers', '$2 = from', '$3 = to'],
+    sql: finRenegSql(FIN_REF_COHORT, '{{statusFilter}} and $2::date is not null'),
   },
   {
     id: 'Q_COH_TRUST', engine: 'cancelados', db: 'postgres',
-    title: 'Coorte — desbloqueios por confiança por contrato',
-    description: 'Eventos de desbloqueio financeiro por confiança. $1 = contract_numbers, $2 = from, $3 = to.',
+    title: 'Coorte — desbloqueios por confiança (janela de 12 meses)',
+    description: 'Gêmea de Q_TRUST_AGG: 12 meses fechados mais o mês do cancelamento, até o dia do cancelamento (limitado ao corte $3). $1 = contract_numbers, $2 = from (não usado), $3 = to.',
     params: ['$1 = contract_numbers', '$2 = from', '$3 = to'],
-    sql: `
-select c.contract_number, count(*) trust_releases
-from contracts c
-join contract_events ce on ce.contract_id = c.id
-where {{statusFilter}}
-  and ce.description in (
-    'Desbloqueio Financeiro realizado pelo cliente através do atendimento telefônico.',
-    'Desbloqueio Financeiro realizado pela tela de atendimento ao cliente.',
-    'Desbloqueio Financeiro realizado pelo usuário através do Portal de Relacionamento.'
-  )
-  and date(ce."date") >= $2::date and date(ce."date") < ($3::date + 1)
-  and c.contract_number::text = any($1::text[])
-group by c.contract_number`,
+    sql: finTrustSql(FIN_REF_COHORT, '{{statusFilter}} and $2::date is not null'),
   },
   {
     id: 'Q_COH_EQUIP', engine: 'cancelados', db: 'postgres',
@@ -1682,7 +2009,7 @@ from (
   left join catalog_services cs on cs.id = ai.catalog_service_id
   left join teams tm on tm.id = a.team_id
   where ${FIELD_SCOPE}
-    and a.created >= $2::date and a.created < ($3::date + 1) and {{statusFilter}}
+    and ${cohWindow('a.created')} and {{statusFilter}}
     and c.contract_number::text = any($1::text[])
   group by a.id, c.contract_number
 ) q
@@ -1704,7 +2031,7 @@ left join catalog_services cs on cs.id = ai.catalog_service_id
 left join service_desk_slots sds on sds.pre_reserved_assignment_id = a.id
 left join people p2 on p2.id = sds.resource_id
 where ${FIELD_SCOPE}
-  and a.created >= $2::date and a.created < ($3::date + 1) and {{statusFilter}}
+  and ${cohWindow('a.created')} and {{statusFilter}}
   and c.contract_number::text = any($1::text[])
 `),
   },
@@ -1724,10 +2051,17 @@ left join catalog_services cs on cs.id = ai.catalog_service_id
 left join teams tm on tm.id = a.team_id
 join reports r on r.assignment_id = a.id
 where ${FIELD_SCOPE_ALL_STATUS}
-  and a.created >= $2::date and a.created < ($3::date + 1) and {{statusFilter}}
+  and ${cohWindow('a.created')} and {{statusFilter}}
   and ${IMPROD_CODE_SQL} is not null
   and c.contract_number::text = any($1::text[])
 group by 1, 2`,
+  },
+  {
+    id: 'Q_COH_FIELD_PREVENT', engine: 'cancelados', db: 'postgres',
+    title: 'Coorte — preventivos executados por contrato',
+    description: 'Mesma regra do Q_FIELD_PREVENT na janela da coorte. $1 = contract_numbers, $2 = from, $3 = to.',
+    params: ['$1 = contract_numbers', '$2 = from', '$3 = to'],
+    sql: fieldPreventSql(cohWindow('a.conclusion_date'), '{{statusFilter}}'),
   },
   {
     id: 'Q_COH_FIELD_CLIENT_REQ', engine: 'cancelados', db: 'postgres',
@@ -1742,7 +2076,7 @@ left join contracts c on c.id = cst.contract_id
 left join catalog_services cs on cs.id = ai.catalog_service_id
 left join teams tm on tm.id = a.team_id
 where ${FIELD_SCOPE}
-  and a.created >= $2::date and a.created < ($3::date + 1) and {{statusFilter}}
+  and ${cohWindow('a.created')} and {{statusFilter}}
   and c.contract_number::text = any($1::text[])`),
   },
   {
@@ -1767,7 +2101,7 @@ from (
   left join solicitation_service_categories ssc3 on ssc3.id = scm.service_category_id_3
   left join solicitation_service_categories ssc4 on ssc4.id = scm.service_category_id_4
   where ${FIELD_SCOPE}
-    and a.created >= $2::date and a.created < ($3::date + 1) and {{statusFilter}}
+    and ${cohWindow('a.created')} and {{statusFilter}}
     and c.contract_number::text = any($1::text[])
 ) q
 where cat is not null and cat <> ''
@@ -1781,7 +2115,7 @@ group by contract_number`,
     sql: `
 select contract_number,
   count(*) protocol_count,
-  count(*) filter (where late) sla_late_count,
+  count(*) filter (where late and not chuva) sla_late_count,
   round(avg(sla_days) filter (where sla_days is not null)::numeric, 2) avg_sla_days,
   round(avg(s2a_days) filter (where s2a_days is not null)::numeric, 2) sale_to_schedule_days
 from (
@@ -1789,6 +2123,8 @@ from (
     -- M12: o prazo é medido até a 1ª alocação do patrimônio (sem alocação, o encerramento)
     (coalesce(${INST_ALLOC_SQL('a.id')}, max(a.conclusion_date)) > max(ai.responsible_final_date))
       or (coalesce(${INST_ALLOC_SQL('a.id')}, max(a.conclusion_date)) is null and max(ai.responsible_final_date) < now()) late,
+    -- Chuva (PMO, 27/12/2026): protocolo com improdutiva por chuva não conta como atrasado
+    ${INST_RAIN_SQL} chuva,
     case when max(a.conclusion_date) is not null
       then extract(epoch from (max(a.conclusion_date) - max(a.created))) / 86400.0 end sla_days,
     case when min(sds.begin_date) is not null
@@ -1801,7 +2137,7 @@ from (
   left join service_desk_slots sds on sds.pre_reserved_assignment_id = a.id
   where it.active is true and ${INST_TYPE_SCOPE}
     and ai.incident_status_id is distinct from ${INCIDENT_STATUS_CANCELLED}
-    and a.created >= $2::date and a.created < ($3::date + 1) and {{statusFilter}}
+    and ${cohWindow('a.created')} and {{statusFilter}}
     and c.contract_number::text = any($1::text[])
   group by a.id, c.contract_number
 ) q
@@ -1822,9 +2158,30 @@ left join service_desk_slots sds on sds.pre_reserved_assignment_id = a.id
 left join people p2 on p2.id = sds.resource_id
 where it.active is true and ${INST_TYPE_SCOPE}
   and ai.incident_status_id is distinct from ${INCIDENT_STATUS_CANCELLED}
-  and a.created >= $2::date and a.created < ($3::date + 1) and {{statusFilter}}
+  and ${cohWindow('a.created')} and {{statusFilter}}
   and c.contract_number::text = any($1::text[])
 `),
+  },
+  {
+    id: 'Q_COH_INST_REAG', engine: 'cancelados', db: 'postgres',
+    title: 'Coorte — reagendamentos sem improdutiva (instalação)',
+    description: 'Mesma regra do Q_INST_REAG na janela da coorte. $1 = contract_numbers, $2 = from, $3 = to.',
+    params: ['$1 = contract_numbers', '$2 = from', '$3 = to'],
+    sql: reagSql(`${FIELD_FROM} ${REAG_LATERAL}
+where it.active is true and ${INST_TYPE_SCOPE}
+  and ai.incident_status_id is distinct from ${INCIDENT_STATUS_CANCELLED}
+  and ${cohWindow('a.created')} and {{statusFilter}}
+  and c.contract_number::text = any($1::text[])`),
+  },
+  {
+    id: 'Q_COH_FIELD_REAG', engine: 'cancelados', db: 'postgres',
+    title: 'Coorte — reagendamentos sem improdutiva (manutenção)',
+    description: 'Mesma regra do Q_FIELD_REAG na janela da coorte. $1 = contract_numbers, $2 = from, $3 = to.',
+    params: ['$1 = contract_numbers', '$2 = from', '$3 = to'],
+    sql: reagSql(`${FIELD_FROM} ${FIELD_TEAM_JOIN} ${REAG_LATERAL}
+where ${FIELD_SCOPE}
+  and ${cohWindow('a.created')} and {{statusFilter}}
+  and c.contract_number::text = any($1::text[])`),
   },
   {
     id: 'Q_COH_INST_IMPROD', engine: 'cancelados', db: 'postgres',
@@ -1840,7 +2197,7 @@ left join contract_service_tags cst on cst.id = ai.contract_service_tag_id
 left join contracts c on c.id = cst.contract_id
 join reports r on r.assignment_id = a.id
 where it.active is true and ${INST_TYPE_SCOPE}
-  and a.created >= $2::date and a.created < ($3::date + 1) and {{statusFilter}}
+  and ${cohWindow('a.created')} and {{statusFilter}}
   and ${IMPROD_CODE_SQL} is not null
   and c.contract_number::text = any($1::text[])
 group by 1, 2`,
@@ -1852,7 +2209,7 @@ group by 1, 2`,
     params: ['$1 = contract_numbers', '$2 = from', '$3 = to'],
     sql: installJourneySql({
       scope: 'c.contract_number::text = any($1::text[]) and {{statusFilter}}',
-      window: 'p.aberto >= $2::date and p.aberto < ($3::date + 1)',
+      window: cohWindow('p.aberto', 'least(coalesce(p.cancelamento::date, $3::date), $3::date)'),
       upTo: ' and {{col}} < ($3::date + 1)',
     }),
   },
@@ -1878,11 +2235,23 @@ from (
   left join contract_service_tags cst on cst.id = ai.contract_service_tag_id
   left join contracts c on c.id = cst.contract_id
   where it.active is true and not (it.code like 'ATV%' or it.code like 'MNT%')
-    and a.created >= $2::date and a.created < ($3::date + 1) and {{statusFilter}}
+    and ${cohWindow('a.created')} and {{statusFilter}}
+    ${REL_NOT_SUP}
     and c.contract_number::text = any($1::text[])
   group by a.id, c.contract_number
 ) q
 group by contract_number`,
+  },
+  {
+    id: 'Q_COH_SUP', engine: 'cancelados', db: 'postgres',
+    title: 'Coorte — acionamentos remotos (Suporte + COR) por contrato',
+    description: 'Mesma regra do módulo Suporte, na janela da coorte (12 meses fechados + o mês do cancelamento). $1 = contract_numbers, $2 = from, $3 = to.',
+    params: ['$1 = contract_numbers', '$2 = from', '$3 = to'],
+    sql: SUP_SQL(
+      winStart(COH_REF),
+      `\n    and a.created < ${winEnd(COH_REF)} and $2::date is not null`,
+      '{{statusFilter}}',
+    ),
   },
   {
     id: 'Q_COH_REL_DIM', engine: 'cancelados', db: 'postgres',
@@ -1900,7 +2269,8 @@ left join people p2 on p2.id = a.responsible_id
 left join contract_service_tags cst on cst.id = ai.contract_service_tag_id
 left join contracts c on c.id = cst.contract_id
 where it.active is true and not (it.code like 'ATV%' or it.code like 'MNT%')
-  and a.created >= $2::date and a.created < ($3::date + 1) and {{statusFilter}}
+  and ${cohWindow('a.created')} and {{statusFilter}}
+  ${REL_NOT_SUP}
   and c.contract_number::text = any($1::text[])
 group by c.contract_number`,
   },
@@ -1914,6 +2284,7 @@ export const ENGINE_LABELS = {
   field: 'Manutenção (Field)',
   instalacao: 'Instalação',
   relacionamento: 'Relacionamento',
+  suporte: 'Suporte',
   rede: 'Rede / Massivas',
   financeiro: 'Financeiro',
   retiradas: 'Retiradas de Equipamento',

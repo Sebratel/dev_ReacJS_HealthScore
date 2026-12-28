@@ -45,8 +45,8 @@ gera pedido por e-mail.
 Um power_user vale **por setor**, não pela plataforma inteira. O gerente do
 Financeiro vê a tela de Conexão normalmente, mas **não muda os pesos dela**.
 
-Os sete setores são os das engines: Financeiro, Comercial, Conexão, Rede,
-Manutenção, Instalação e Relacionamento.
+Os oito setores são os das engines: Financeiro, Comercial, Conexão, Rede,
+Manutenção, Instalação, Relacionamento e Suporte.
 
 **Por quê:** peso de indicador é decisão de quem responde pelo resultado
 daquela área. Quem não vive o problema não tem como calibrar — e uma mudança
@@ -57,6 +57,8 @@ errada não dá erro, só desloca a nota de todo mundo em silêncio.
 - **Limiares do Health Score** (o que é "crítico", o que é "saudável"). Valem
   para todos os setores ao mesmo tempo: mudar aqui muda o tamanho do balde de
   alerta da empresa inteira.
+- **Pesos dos módulos** na nota geral (Configurar › Health Score). A soma
+  precisa ser 100%, e cada mudança fica no histórico.
 - **Queries transversais** (base, coorte mensal, cancelados, retiradas), que
   alimentam a plataforma toda em vez de um setor só.
 - **Usuários e acessos.**

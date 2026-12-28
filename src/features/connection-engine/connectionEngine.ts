@@ -5,6 +5,7 @@ import type {
 } from '@/types'
 import {
   DEFAULT_CONNECTION_CONFIG, CONNECTION_INDICATOR_ORDER, ONU_INDICATOR_KEYS, ONU_STATUS_OF,
+  ONU_DAY_INDICATOR_KEYS, ONU_WINDOW_DAYS, onuDayKeyOf, MULTI_CONNECTION_KEY,
   RX_POWER_RANGES, PON_DELTA_RANGES, DISTANCE_RANGES, TEMPERATURE_RANGES, WIFI_RSSI_RANGES,
   CPE_MEMORY_RANGES, CPE_TEMPERATURE_RANGES, bucketByMax, wifiGenerationOf,
 } from './connectionConfig'
@@ -43,8 +44,14 @@ export const linkKeysOf = (c: RealClient): Partial<Record<ConnectionIndicatorKey
 // ─── Score por cliente — 100% real + config ────────────────────
 // Equipamento: o cliente soma a nota de cada MODELO distinto que possui.
 // Enlace: casa um índice por chave (faixa de sinal, velocidade da porta, …).
-// Status ONU (quedas de PPPoE): presença — pontua uma vez quando o status
-// ocorreu no período (contagens em c.onuStatusCounts, banco AutoISP).
+// Status ONU (quedas de PPPoE): os quatro negativos pontuam pela faixa de DIAS
+// com o evento nos últimos 90 dias (c.onuDays90); sem a janela coberta pelo
+// AutoISP o indicador não pontua. OK e Retorno de conexão: presença no período
+// (c.onuStatusCounts), com 0 ponto.
+export const isMultiConnection = (c: RealClient) => (c.netConnections ?? 0) > 1
+const isDayKey = (key: ConnectionIndicatorKey) => (ONU_DAY_INDICATOR_KEYS as ConnectionIndicatorKey[]).includes(key)
+export const onuDaysOf = (c: RealClient, key: ConnectionIndicatorKey): number | undefined =>
+  c.onuDays90 ? (c.onuDays90[ONU_STATUS_OF[key as keyof typeof ONU_STATUS_OF]] ?? 0) : undefined
 function scoreClient(c: RealClient, config: ConnectionEngineConfig) {
   const factors: ConnectionScoreFactor[] = []
   const byKey: Partial<Record<ConnectionIndicatorKey, number>> = {}
@@ -78,13 +85,33 @@ function scoreClient(c: RealClient, config: ConnectionEngineConfig) {
   const counts = c.onuStatusCounts ?? {}
   for (const key of ONU_INDICATOR_KEYS) {
     const ind = config.indicators[key]
-    if (!ind || ind.mode !== 'manual' || !ind.points) continue
+    if (!ind || ind.mode !== 'manual') continue
+    if (isDayKey(key)) {
+      const days = onuDaysOf(c, key)
+      if (days === undefined) continue
+      const idx = ind.indices.find((i) => i.key === onuDayKeyOf(days))
+      if (idx && idx.points) {
+        factors.push({ label: `${ind.label}: ${days} dia(s) em ${ONU_WINDOW_DAYS}`, points: idx.points, impact: idx.points >= 0 ? 'positive' : 'negative' })
+        v += idx.points
+        byKey[key] = idx.points
+      }
+      continue
+    }
+    if (!ind.points) continue
     const n = counts[ONU_STATUS_OF[key]] ?? 0
     if (n > 0) {
       factors.push({ label: ind.label, points: ind.points, impact: ind.points >= 0 ? 'positive' : 'negative' })
       v += ind.points
       byKey[key] = ind.points
     }
+  }
+
+  // Mais de uma conexão no contrato: a Conexão não pontua (as leituras não dá
+  // para atribuir a uma conexão só). O detalhamento mostra a marcação.
+  if (isMultiConnection(c)) {
+    v = 100
+    factors.length = 0
+    for (const k of Object.keys(byKey)) delete byKey[k as ConnectionIndicatorKey]
   }
 
   const healthScore = clamp(v)
@@ -141,10 +168,18 @@ export function buildEngineScores(clients: RealClient[], config: ConnectionEngin
         const labelOfIndex = (k: string) => ind.indices.find((i) => i.key === k)?.label ?? k
         return [{ key, label: ind.label, value: linkDisplay(c, key, matchKey, labelOfIndex), points: s.byKey[key] ?? 0 }]
       }
+      if (isDayKey(key)) {
+        const days = onuDaysOf(c, key)
+        if (!days) return []
+        return [{ key, label: ind.label, value: `${days} dia(s) com evento em ${ONU_WINDOW_DAYS} dias`, points: s.byKey[key] ?? 0 }]
+      }
       const n = counts[ONU_STATUS_OF[key as keyof typeof ONU_STATUS_OF]] ?? 0
       if (n === 0) return []
       return [{ key, label: ind.label, value: `${n} evento(s)`, points: s.byKey[key] ?? 0 }]
     })
+    if (isMultiConnection(c)) {
+      indicators.unshift({ key: MULTI_CONNECTION_KEY, label: 'Mais de uma conexão no contrato', value: `${c.netConnections} conexões — a Conexão não pontua`, points: 0 })
+    }
     return {
       customerId: c.clientId,
       customerName: c.name,
@@ -154,6 +189,8 @@ export function buildEngineScores(clients: RealClient[], config: ConnectionEngin
       monthlyValue: c.monthlyValue,
       equipment: c.equipment,
       onuStatusCounts: counts,
+      onuDays90: c.onuDays90 ?? null,
+      netConnections: c.netConnections ?? null,
       onuDrops: (counts.power_fail ?? 0) + (counts.loss_signal ?? 0),
       rxPower: c.connRxPower ?? null,
       lanMbps: c.connLanMbps ?? null,

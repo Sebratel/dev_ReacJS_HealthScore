@@ -12,10 +12,10 @@
 
 export type SectorKey =
   | 'financial' | 'commercial' | 'connection' | 'network'
-  | 'field' | 'installation' | 'relationship'
+  | 'field' | 'installation' | 'relationship' | 'support'
 
 export const SECTOR_ORDER: SectorKey[] = [
-  'financial', 'commercial', 'connection', 'network', 'field', 'installation', 'relationship',
+  'financial', 'commercial', 'connection', 'network', 'field', 'installation', 'relationship', 'support',
 ]
 
 export const SECTOR_LABELS: Record<SectorKey, string> = {
@@ -26,6 +26,7 @@ export const SECTOR_LABELS: Record<SectorKey, string> = {
   field: 'Manutenção',
   installation: 'Instalação',
   relationship: 'Relacionamento',
+  support: 'Suporte',
 }
 
 // '*' = todos os setores. Null = /api/me ainda não respondeu.
